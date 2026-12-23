@@ -1656,3 +1656,16 @@ button.sangsad-meet-btn {
     padding: 10px;
   }
 }
+
+/* Keep bottom Admin FABs and scroll space clear while permanent Install Banner is visible */
+body.install-banner-visible .fab-stack {
+  bottom: 88px;
+}
+
+body.install-banner-visible .home-shell {
+  padding-bottom: 180px;
+}
+
+body.install-banner-visible .login-screen {
+  padding-bottom: 96px;
+}

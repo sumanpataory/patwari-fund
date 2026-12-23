@@ -13,8 +13,7 @@
     USER_ROLE: 'patwari_user_role',
     CACHE_DATA: 'patwari_cache_data',
     LAST_NOTIF_ID: 'patwari_last_notification_id',
-    VOTED_POLLS: 'patwari_voted_polls',
-    PWA_INSTALLED: 'patwari_pwa_installed'
+    VOTED_POLLS: 'patwari_voted_polls'
   };
 
   const BENGALI_MONTHS = [
@@ -40,7 +39,7 @@
     audioCtx: null,
     swWaitingWorker: null,
     deferredInstallPrompt: null,
-    installDismissedThisSession: false,
+    appInstalledNow: false,
     breakdownTab: 0,
     filterYear: 'সকল',
     filterMonth: 'সকল',
@@ -56,7 +55,7 @@
 
   window.addEventListener('appinstalled', () => {
     state.deferredInstallPrompt = null;
-    localStorage.setItem(STORAGE.PWA_INSTALLED, 'true');
+    state.appInstalledNow = true;
     hideInstallBanner();
     showToast('পাটওয়ারী লিল্লাহি ফান্ড অ্যাপ সফলভাবে ইনস্টল হয়েছে');
   });
@@ -692,7 +691,7 @@
     // 3. Members List (Max 10 initially + "আরও দেখুন" button)
     renderMembersList();
 
-    // 4. Polls Section ("মতামত ও ভোট")
+    // 4. Polls Section ("মতামত দিন")
     renderPollSection();
 
     // 5. Expenses Feed ("অনুদান ও ইভেন্টসমূহ")
@@ -1362,7 +1361,7 @@
     const isEdit = !!existing;
     openModal(`
       <div class="modal-header">
-        <span class="modal-title">${isEdit ? 'ভোট / মতামত সংশোধন' : 'নতুন মতামত ও ভোট তৈরি'}</span>
+        <span class="modal-title">${isEdit ? 'মতামত সংশোধন' : 'নতুন মতামত দিন'}</span>
         <button type="button" class="modal-close-btn" id="modal-close-x">✕</button>
       </div>
       <form id="poll-form">
@@ -1984,47 +1983,71 @@
     const installBtn = document.getElementById('pwa-install-btn');
     if (!banner || !descEl || !installBtn) return;
 
-    if (
-      isRunningStandalone() ||
-      localStorage.getItem(STORAGE.PWA_INSTALLED) === 'true' ||
-      state.installDismissedThisSession
-    ) {
-      banner.classList.add('hidden');
+    if (isRunningStandalone() || state.appInstalledNow) {
+      hideInstallBanner();
       return;
     }
 
-    if (state.deferredInstallPrompt) {
-      descEl.textContent = 'এক ক্লিকেই আপনার মোবাইলে সরাসরি অ্যাপটি ইনস্টল করুন';
-      installBtn.classList.remove('hidden');
-      banner.classList.remove('hidden');
-    } else if (isIosDevice()) {
-      descEl.textContent = "শেয়ার আইকনে ক্লিক করে 'Add to Home Screen' সিলেক্ট করুন।";
-      installBtn.classList.add('hidden');
-      banner.classList.remove('hidden');
-    }
+    // Always show permanent Install Banner in browser mode until installed / opened as Standalone PWA
+    descEl.textContent = state.deferredInstallPrompt
+      ? 'এক ক্লিকেই আপনার মোবাইলে সরাসরি অ্যাপটি ইনস্টল করুন'
+      : 'মোবাইলে সরাসরি ব্যবহার করতে অ্যাপটি ইনস্টল করুন';
+    installBtn.classList.remove('hidden');
+    banner.style.display = 'flex';
+    banner.classList.remove('hidden');
+    document.body.classList.add('install-banner-visible');
   }
 
   function hideInstallBanner() {
     const banner = document.getElementById('pwa-install-banner');
-    if (banner) banner.classList.add('hidden');
+    if (banner) {
+      banner.classList.add('hidden');
+      banner.style.display = 'none';
+    }
+    document.body.classList.remove('install-banner-visible');
+  }
+
+  function openManualInstallGuidePopup() {
+    const guideText = isIosDevice()
+      ? "নিচের Share আইকনে ক্লিক করে 'Add to Home Screen' সিলেক্ট করুন"
+      : "উপরের ডানপাশের ৩-ডট (⋮) মেনুতে ক্লিক করে 'Install app' সিলেক্ট করুন";
+
+    openModal(`
+      <div class="modal-header">
+        <span class="modal-title">📲 অ্যাপ ইনস্টল নির্দেশিকা</span>
+        <button type="button" class="modal-close-btn" id="modal-close-x">✕</button>
+      </div>
+      <div class="modal-body" style="text-align:center;">
+        <img src="./icons/icon-192.png" alt="অ্যাপ আইকন" style="width:64px;height:64px;border-radius:14px;border:2px solid var(--harvest-gold);margin-bottom:12px;" />
+        <p style="font-size:16px;font-weight:700;color:var(--village-green-dark);line-height:1.55;">
+          ${escapeHtml(guideText)}
+        </p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="modal-install-guide-ok" class="btn btn-primary btn-full" style="margin-top:0;">বুঝেছি</button>
+      </div>
+    `);
+
+    document.getElementById('modal-close-x').addEventListener('click', closeModal);
+    document.getElementById('modal-install-guide-ok').addEventListener('click', closeModal);
   }
 
   async function triggerNativeInstall() {
     if (!state.deferredInstallPrompt) {
-      if (isIosDevice()) {
-        showToast("শেয়ার আইকনে ক্লিক করে 'Add to Home Screen' সিলেক্ট করুন।");
-      }
+      openManualInstallGuidePopup();
       return;
     }
     try {
       state.deferredInstallPrompt.prompt();
       const choiceResult = await state.deferredInstallPrompt.userChoice;
       if (choiceResult && choiceResult.outcome === 'accepted') {
-        localStorage.setItem(STORAGE.PWA_INSTALLED, 'true');
+        state.appInstalledNow = true;
         hideInstallBanner();
       }
       state.deferredInstallPrompt = null;
-    } catch (_) {}
+    } catch (_) {
+      openManualInstallGuidePopup();
+    }
   }
 
   function registerServiceWorker() {
@@ -2095,12 +2118,12 @@
     document.getElementById('refresh-btn').addEventListener('click', () => fetchData(false));
     document.getElementById('logout-btn').addEventListener('click', handleLogout);
 
-    // PWA Install Prompt Banner actions
+    // PWA Install Prompt Banner action + display-mode watcher
     document.getElementById('pwa-install-btn').addEventListener('click', triggerNativeInstall);
-    document.getElementById('pwa-install-dismiss').addEventListener('click', () => {
-      state.installDismissedThisSession = true;
-      hideInstallBanner();
-    });
+    try {
+      const dmQuery = window.matchMedia('(display-mode: standalone)');
+      if (dmQuery.addEventListener) dmQuery.addEventListener('change', evaluateInstallBanner);
+    } catch (_) {}
 
     // Top Summary cards -> Breakdown Modal
     document.getElementById('card-total-donation').addEventListener('click', () => openBreakdownModal(0));
