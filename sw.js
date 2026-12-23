@@ -1,4 +1,4 @@
-const CACHE_NAME = 'patwari-fund-pwa-v1.6.1';
+const CACHE_NAME = 'patwari-fund-pwa-v1.5.0';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -37,11 +37,13 @@ self.addEventListener('message', (event) => {
   }
 });
 
+// Network First strategy for same-origin app files; never cache Google Apps Script calls
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
+  // Let Apps Script API and external origins bypass the SW cache completely
   if (
     url.origin !== self.location.origin ||
     url.hostname.includes('script.google.com') ||
