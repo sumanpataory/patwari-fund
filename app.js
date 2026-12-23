@@ -3,6 +3,7 @@
 
   const API_URL = 'https://script.google.com/macros/s/AKfycbxrmeawm6xM6ka5gCwywfA_n7vkGLFGTV3tyyQwehVTrQz3XaFHtsihzdfao29DqkXy/exec';
   const BKASH_NUMBER = '01677957361';
+  const JITSI_MEET_URL = 'https://meet.jit.si/PatwariSangsad2026#config.prejoinPageEnabled=false&config.startWithAudioMuted=false';
   const USER_CODE = 'PBB';
   const ADMIN_CODE = 'admin';
   const POLL_INTERVAL_MS = 25000;
@@ -12,7 +13,8 @@
     USER_ROLE: 'patwari_user_role',
     CACHE_DATA: 'patwari_cache_data',
     LAST_NOTIF_ID: 'patwari_last_notification_id',
-    VOTED_POLLS: 'patwari_voted_polls'
+    VOTED_POLLS: 'patwari_voted_polls',
+    PWA_INSTALLED: 'patwari_pwa_installed'
   };
 
   const BENGALI_MONTHS = [
@@ -37,11 +39,27 @@
     pollTimerId: null,
     audioCtx: null,
     swWaitingWorker: null,
+    deferredInstallPrompt: null,
+    installDismissedThisSession: false,
     breakdownTab: 0,
     filterYear: 'সকল',
     filterMonth: 'সকল',
     filterDate: ''
   };
+
+  // Capture beforeinstallprompt early so it is never missed
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    state.deferredInstallPrompt = e;
+    evaluateInstallBanner();
+  });
+
+  window.addEventListener('appinstalled', () => {
+    state.deferredInstallPrompt = null;
+    localStorage.setItem(STORAGE.PWA_INSTALLED, 'true');
+    hideInstallBanner();
+    showToast('পাটওয়ারী লিল্লাহি ফান্ড অ্যাপ সফলভাবে ইনস্টল হয়েছে');
+  });
 
   // ==================== UTILITIES ====================
   function loadJsonStorage(key, fallback) {
@@ -595,7 +613,7 @@
       state.userRole = 'user';
     } else {
       if (errorEl) {
-        errorEl.textContent = 'ভুল কোড! সঠিক কোড দিয়ে পুনরায় চেষ্টা করুন (যেমন: PBB)।';
+        errorEl.textContent = 'ভুল কোড! সঠিক কোড দিয়ে পুনরায় চেষ্টা করুন।';
         errorEl.classList.remove('hidden');
       }
       return;
@@ -1922,7 +1940,93 @@
     document.body.removeChild(ta);
   }
 
-  // ==================== PWA SERVICE WORKER ====================
+  // ==================== IN-APP MEETING MODAL (পাটওয়ারী সংসদ) ====================
+  function openMeetingModal() {
+    const backdrop = document.getElementById('meeting-modal-backdrop');
+    const container = document.getElementById('meeting-iframe-container');
+    if (!backdrop || !container) return;
+
+    container.innerHTML = '';
+    const iframe = document.createElement('iframe');
+    iframe.src = JITSI_MEET_URL;
+    iframe.className = 'meeting-iframe';
+    iframe.title = 'পাটওয়ারী সংসদ লাইভ মিটিং';
+    iframe.setAttribute('allow', 'camera; microphone; fullscreen; display-capture; autoplay');
+    iframe.setAttribute('allowfullscreen', 'true');
+    container.appendChild(iframe);
+
+    backdrop.classList.remove('hidden');
+  }
+
+  function closeMeetingModal() {
+    const backdrop = document.getElementById('meeting-modal-backdrop');
+    const container = document.getElementById('meeting-iframe-container');
+    if (backdrop) backdrop.classList.add('hidden');
+    if (container) container.innerHTML = '';
+  }
+
+  // ==================== PWA INSTALL PROMPT & SERVICE WORKER ====================
+  function isRunningStandalone() {
+    return (
+      window.matchMedia('(display-mode: standalone)').matches ||
+      window.navigator.standalone === true
+    );
+  }
+
+  function isIosDevice() {
+    const ua = window.navigator.userAgent || '';
+    return /iphone|ipad|ipod/i.test(ua) && !window.MSStream;
+  }
+
+  function evaluateInstallBanner() {
+    const banner = document.getElementById('pwa-install-banner');
+    const descEl = document.getElementById('install-banner-desc');
+    const installBtn = document.getElementById('pwa-install-btn');
+    if (!banner || !descEl || !installBtn) return;
+
+    if (
+      isRunningStandalone() ||
+      localStorage.getItem(STORAGE.PWA_INSTALLED) === 'true' ||
+      state.installDismissedThisSession
+    ) {
+      banner.classList.add('hidden');
+      return;
+    }
+
+    if (state.deferredInstallPrompt) {
+      descEl.textContent = 'এক ক্লিকেই আপনার মোবাইলে সরাসরি অ্যাপটি ইনস্টল করুন';
+      installBtn.classList.remove('hidden');
+      banner.classList.remove('hidden');
+    } else if (isIosDevice()) {
+      descEl.textContent = "শেয়ার আইকনে ক্লিক করে 'Add to Home Screen' সিলেক্ট করুন।";
+      installBtn.classList.add('hidden');
+      banner.classList.remove('hidden');
+    }
+  }
+
+  function hideInstallBanner() {
+    const banner = document.getElementById('pwa-install-banner');
+    if (banner) banner.classList.add('hidden');
+  }
+
+  async function triggerNativeInstall() {
+    if (!state.deferredInstallPrompt) {
+      if (isIosDevice()) {
+        showToast("শেয়ার আইকনে ক্লিক করে 'Add to Home Screen' সিলেক্ট করুন।");
+      }
+      return;
+    }
+    try {
+      state.deferredInstallPrompt.prompt();
+      const choiceResult = await state.deferredInstallPrompt.userChoice;
+      if (choiceResult && choiceResult.outcome === 'accepted') {
+        localStorage.setItem(STORAGE.PWA_INSTALLED, 'true');
+        hideInstallBanner();
+      }
+      state.deferredInstallPrompt = null;
+    } catch (_) {}
+  }
+
   function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
     navigator.serviceWorker.register('./sw.js', { scope: './' }).then((reg) => {
@@ -1986,8 +2090,17 @@
     });
 
     // Header actions
+    document.getElementById('sangsad-meet-btn').addEventListener('click', openMeetingModal);
+    document.getElementById('close-meeting-btn').addEventListener('click', closeMeetingModal);
     document.getElementById('refresh-btn').addEventListener('click', () => fetchData(false));
     document.getElementById('logout-btn').addEventListener('click', handleLogout);
+
+    // PWA Install Prompt Banner actions
+    document.getElementById('pwa-install-btn').addEventListener('click', triggerNativeInstall);
+    document.getElementById('pwa-install-dismiss').addEventListener('click', () => {
+      state.installDismissedThisSession = true;
+      hideInstallBanner();
+    });
 
     // Top Summary cards -> Breakdown Modal
     document.getElementById('card-total-donation').addEventListener('click', () => openBreakdownModal(0));
@@ -2032,6 +2145,7 @@
     });
 
     registerServiceWorker();
+    evaluateInstallBanner();
     showActiveView();
 
     if (state.isLoggedIn) {

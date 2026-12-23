@@ -38,6 +38,21 @@
     <button id="pwa-reload-btn" type="button" class="btn-mini-gold">আপডেট করুন</button>
   </div>
 
+  <!-- PWA Install App Banner -->
+  <div id="pwa-install-banner" class="pwa-install-banner hidden" role="region" aria-label="অ্যাপ ইনস্টল">
+    <div class="install-banner-left">
+      <img src="./icons/icon-192.png" alt="অ্যাপ আইকন" class="install-banner-icon" />
+      <div class="install-banner-texts">
+        <div class="install-banner-title">পাটওয়ারী লিল্লাহি ফান্ড</div>
+        <div id="install-banner-desc" class="install-banner-desc">এক ক্লিকেই আপনার মোবাইলে অ্যাপটি ইনস্টল করুন</div>
+      </div>
+    </div>
+    <div class="install-banner-actions">
+      <button id="pwa-install-btn" type="button" class="btn-install-now">ইনস্টল অ্যাপ</button>
+      <button id="pwa-install-dismiss" type="button" class="install-dismiss-btn" aria-label="বন্ধ করুন">✕</button>
+    </div>
+  </div>
+
   <!-- ==================== LOGIN VIEW ==================== -->
   <main id="login-view" class="login-screen">
     <div class="login-wrapper">
@@ -53,14 +68,14 @@
 
         <form id="login-form" class="login-form" novalidate>
           <div class="input-group">
-            <label for="pin-input" class="input-label">কোড লিখুন (যেমন: PBB)</label>
+            <label for="pin-input" class="input-label">কোড লিখুন</label>
             <div class="input-with-icon">
               <span class="input-icon" aria-hidden="true">🔒</span>
               <input
                 id="pin-input"
                 type="password"
                 autocomplete="off"
-                placeholder="কোড লিখুন (যেমন: PBB)"
+                placeholder="কোড লিখুন"
                 class="text-input has-toggle"
                 required
               />
@@ -76,12 +91,6 @@
             প্রবেশ করুন
           </button>
         </form>
-      </section>
-
-      <section class="card info-guide-card">
-        <h3 class="guide-title">লগইন নির্দেশিকা:</h3>
-        <p class="guide-text">• সাধারণ ইউজার ভিউতে প্রবেশ করতে পিন কোড লিখুন: <strong class="highlight-code">PBB</strong></p>
-        <p class="guide-subtext">তহবিলের হিসাব, সদস্যদের জমার তালিকা এবং জনসেবামূলক ইভেন্টসমূহ দেখতে অনুমোদিত কোড ব্যবহার করুন।</p>
       </section>
     </div>
   </main>
@@ -102,11 +111,10 @@
         </div>
 
         <div class="top-bar-actions">
-          <!-- পাটওয়ারী সংসদ Jitsi Meet Button -->
-          <a
-            href="https://meet.jit.si/PatwariSangsad2026"
-            target="_blank"
-            rel="noopener noreferrer"
+          <!-- পাটওয়ারী সংসদ In-App Jitsi Meet Button -->
+          <button
+            id="sangsad-meet-btn"
+            type="button"
             class="sangsad-meet-btn"
             title="পাটওয়ারী সংসদ লাইভ মিটিংয়ে যোগ দিন"
           >
@@ -114,7 +122,7 @@
               <path d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/>
             </svg>
             <span>পাটওয়ারী সংসদ</span>
-          </a>
+          </button>
 
           <button id="refresh-btn" type="button" class="top-icon-btn" title="রিফ্রেশ করুন" aria-label="রিফ্রেশ">
             <svg id="refresh-icon-svg" viewBox="0 0 24 24" fill="currentColor" width="22" height="22">
@@ -285,6 +293,25 @@
   <!-- ==================== MODALS ==================== -->
   <div id="modal-backdrop" class="modal-backdrop hidden">
     <div id="modal-content" class="modal-dialog card" role="dialog" aria-modal="true"></div>
+  </div>
+
+  <!-- ==================== IN-APP MEETING MODAL (পাটওয়ারী সংসদ) ==================== -->
+  <div id="meeting-modal-backdrop" class="meeting-modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="পাটওয়ারী সংসদ">
+    <div class="meeting-modal-card">
+      <div class="meeting-modal-header">
+        <div class="meeting-title-group">
+          <svg class="video-icon" viewBox="0 0 24 24" fill="currentColor" width="20" height="20" aria-hidden="true">
+            <path d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/>
+          </svg>
+          <span class="meeting-modal-title">পাটওয়ারী সংসদ</span>
+        </div>
+        <button id="close-meeting-btn" type="button" class="meeting-close-btn">
+          <span>বন্ধ করুন / লিভ করুন</span>
+          <span>✕</span>
+        </button>
+      </div>
+      <div id="meeting-iframe-container" class="meeting-iframe-container"></div>
+    </div>
   </div>
 </body>
 </html>

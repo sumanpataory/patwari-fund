@@ -1,4 +1,5 @@
 {
+  "id": "./",
   "name": "পাটওয়ারী লিল্লাহি ফান্ড",
   "short_name": "পাটওয়ারী ফান্ড",
   "description": "পাটওয়ারী লিল্লাহি ফান্ড — রাজনীতি মুক্ত তহবিল ও মানবকল্যাণ ব্যবস্থাপনা অ্যাপ",
@@ -14,25 +15,13 @@
       "src": "./icons/icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "./icons/icon-192.png",
-      "sizes": "192x192",
-      "type": "image/png",
-      "purpose": "maskable"
+      "purpose": "any maskable"
     },
     {
       "src": "./icons/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "./icons/icon-512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "maskable"
+      "purpose": "any maskable"
     }
   ]
 }
