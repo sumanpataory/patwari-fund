@@ -1669,3 +1669,49 @@ body.install-banner-visible .home-shell {
 body.install-banner-visible .login-screen {
   padding-bottom: 96px;
 }
+
+/* ==================== TOP IN-APP BROWSER (IMO/FB) BANNER ==================== */
+.inapp-chrome-banner {
+  position: sticky;
+  top: 0;
+  z-index: 650;
+  background: var(--balance-gold-bg);
+  border-bottom: 2px solid var(--harvest-gold);
+  padding: 10px 14px;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.12);
+}
+
+.inapp-banner-inner {
+  max-width: 720px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+}
+
+.inapp-banner-text {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--village-green-dark);
+  line-height: 1.4;
+}
+
+.btn-open-chrome {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--village-green);
+  color: #fff;
+  text-decoration: none;
+  border-radius: 999px;
+  padding: 8px 18px;
+  font-size: 13px;
+  font-weight: 700;
+  box-shadow: 0 2px 6px rgba(27, 94, 32, 0.25);
+}
+
+.btn-open-chrome:active {
+  transform: scale(0.96);
+}

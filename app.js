@@ -1985,7 +1985,41 @@
     return /iphone|ipad|ipod/i.test(ua) && !window.MSStream;
   }
 
+  function isAndroidDevice() {
+    return /android/i.test(window.navigator.userAgent || '');
+  }
+
+  function isInAppBrowser() {
+    if (isRunningStandalone()) return false;
+    const ua = window.navigator.userAgent || '';
+    return /imo|FBAN|FBAV|FB_IAB|Messenger|Instagram|WhatsApp|Telegram|MicroMessenger|Line\/|Snapchat|; wv\)/i.test(ua);
+  }
+
+  function getChromeIntentUrl() {
+    const urlWithoutScheme = window.location.href.replace(/^https?:\/\//i, '');
+    return `intent://${urlWithoutScheme}#Intent;scheme=https;package=com.android.chrome;end;`;
+  }
+
+  function openInChrome() {
+    window.location.href = getChromeIntentUrl();
+  }
+
+  function evaluateInAppBanner() {
+    const inAppBanner = document.getElementById('inapp-chrome-banner');
+    const chromeBtn = document.getElementById('open-in-chrome-btn');
+    if (!inAppBanner || !chromeBtn) return;
+
+    if (isAndroidDevice() && isInAppBrowser()) {
+      chromeBtn.setAttribute('href', getChromeIntentUrl());
+      inAppBanner.classList.remove('hidden');
+    } else {
+      inAppBanner.classList.add('hidden');
+    }
+  }
+
   function evaluateInstallBanner() {
+    evaluateInAppBanner();
+
     const banner = document.getElementById('pwa-install-banner');
     const descEl = document.getElementById('install-banner-desc');
     const installBtn = document.getElementById('pwa-install-btn');
@@ -1997,7 +2031,9 @@
     }
 
     const activePrompt = deferredPrompt || window.__deferredInstallPrompt;
-    if (activePrompt) {
+    if (isAndroidDevice() && isInAppBrowser()) {
+      descEl.textContent = 'সহজে অ্যাপটি ইনস্টল করতে নিচের বাটনে ক্লিক করে Chrome-এ ওপেন করুন।';
+    } else if (activePrompt) {
       descEl.textContent = '১ ক্লিকেই সরাসরি আপনার ফোনে অ্যাপটি ইনস্টল করুন';
     } else if (isIosDevice()) {
       descEl.textContent = "Share আইকনে ক্লিক করে 'Add to Home Screen' সিলেক্ট করুন";
@@ -2017,10 +2053,20 @@
       banner.classList.add('hidden');
       banner.style.display = 'none';
     }
+    const inAppBanner = document.getElementById('inapp-chrome-banner');
+    if (inAppBanner) {
+      inAppBanner.classList.add('hidden');
+    }
     document.body.classList.remove('install-banner-visible');
   }
 
   async function triggerNativeInstall() {
+    // If inside imo or another Android in-app WebView, open directly in Google Chrome
+    if (isAndroidDevice() && isInAppBrowser()) {
+      openInChrome();
+      return;
+    }
+
     const promptEvent = deferredPrompt || window.__deferredInstallPrompt;
     if (promptEvent) {
       try {
@@ -2111,8 +2157,11 @@
     document.getElementById('refresh-btn').addEventListener('click', () => fetchData(false));
     document.getElementById('logout-btn').addEventListener('click', handleLogout);
 
-    // PWA Install Prompt Banner action + display-mode watcher
+    // PWA Install Prompt Banner & In-App Chrome Redirect actions
     document.getElementById('pwa-install-btn').addEventListener('click', triggerNativeInstall);
+    document.getElementById('open-in-chrome-btn').addEventListener('click', (e) => {
+      e.currentTarget.setAttribute('href', getChromeIntentUrl());
+    });
     try {
       const dmQuery = window.matchMedia('(display-mode: standalone)');
       if (dmQuery.addEventListener) dmQuery.addEventListener('change', evaluateInstallBanner);
