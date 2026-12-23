@@ -1,4 +1,4 @@
-const CACHE_NAME = 'patwari-fund-pwa-v1.4.0';
+const CACHE_NAME = 'patwari-fund-pwa-v1.6.0';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -43,7 +43,6 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
-  // Let Apps Script API and external origins bypass the SW cache completely
   if (
     url.origin !== self.location.origin ||
     url.hostname.includes('script.google.com') ||

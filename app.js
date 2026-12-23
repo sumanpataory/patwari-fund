@@ -3,7 +3,7 @@
 
   const API_URL = 'https://script.google.com/macros/s/AKfycbxrmeawm6xM6ka5gCwywfA_n7vkGLFGTV3tyyQwehVTrQz3XaFHtsihzdfao29DqkXy/exec';
   const BKASH_NUMBER = '01677957361';
-  const JITSI_MEET_URL = 'https://meet.jit.si/PatwariSangsad2026#config.prejoinPageEnabled=false&config.startWithAudioMuted=false';
+  const VOICE_HOST_PEER_ID = 'patwari-sangsad-host-room-2026';
   const USER_CODE = 'PBB';
   const ADMIN_CODE = 'admin';
   const POLL_INTERVAL_MS = 25000;
@@ -138,13 +138,11 @@
     const cleaned = String(rawDate || '').trim();
     if (!cleaned) return null;
 
-    // ISO 8601 or YYYY-MM-DD
     if (cleaned.includes('T') || /^\d{4}-\d{1,2}-\d{1,2}/.test(cleaned)) {
       let day, month, year;
       if (cleaned.includes('T')) {
         const dt = new Date(cleaned);
         if (!isNaN(dt.getTime())) {
-          // Shift to Asia/Dhaka (+06:00)
           const dhakaMs = dt.getTime() + 6 * 3600 * 1000;
           const dhakaDt = new Date(dhakaMs);
           day = dhakaDt.getUTCDate();
@@ -169,7 +167,6 @@
       }
     }
 
-    // DD/MM/YYYY or DD-MM-YYYY
     const slashParts = cleaned.replace(/-/g, '/').split('/');
     if (slashParts.length === 3) {
       const d = parseInt(slashParts[0], 10);
@@ -246,7 +243,6 @@
     });
   }
 
-  // Case-insensitive + alias helper
   function findField(obj, keys) {
     if (!obj || typeof obj !== 'object') return undefined;
     for (const k of keys) {
@@ -371,7 +367,6 @@
       }
     });
 
-    // Reconcile member totals from own + outsource donations
     const memberTotals = {};
     donations.forEach((d) => {
       if (!d.memberId) return;
@@ -426,7 +421,6 @@
       }
       const now = ctx.currentTime;
 
-      // Two-note pleasant chime
       const playNote = (freq, startOffset, duration) => {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
@@ -561,7 +555,6 @@
   async function postAction(payload, syncLabel = 'গুগল শিটে সংরক্ষণ হচ্ছে...') {
     setSyncing(true, syncLabel);
     try {
-      // text/plain avoids CORS preflight OPTIONS on Google Apps Script
       const res = await fetch(API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -638,6 +631,7 @@
 
   function handleLogout() {
     stopBackgroundPolling();
+    leaveVoiceRoom(false);
     state.isLoggedIn = false;
     state.userRole = 'user';
     localStorage.setItem(STORAGE.IS_LOGGED_IN, 'false');
@@ -665,7 +659,6 @@
   function renderDashboard() {
     if (!state.isLoggedIn) return;
 
-    // 1. Header subtitle + Admin visibility
     const subtitleEl = document.getElementById('header-subtitle');
     if (subtitleEl) {
       subtitleEl.textContent = isAdmin()
@@ -678,7 +671,6 @@
       else el.classList.add('hidden');
     });
 
-    // 2. Top Summary Cards
     const totalDonations = state.donations.reduce((sum, d) => sum + (Number(d.amount) || 0), 0);
     const totalExpenses = state.expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
     const balance = totalDonations - totalExpenses;
@@ -696,13 +688,8 @@
     document.getElementById('completed-events-pill').textContent =
       `${toBengaliNumber(state.expenses.length)} টি সম্পন্ন ইভেন্ট`;
 
-    // 3. Members List (Max 10 initially + "আরও দেখুন" button)
     renderMembersList();
-
-    // 4. Polls Section ("মতামত দিন")
     renderPollSection();
-
-    // 5. Expenses Feed ("অনুদান ও ইভেন্টসমূহ")
     renderExpensesFeed();
   }
 
@@ -785,7 +772,6 @@
       return;
     }
 
-    // Latest poll (last item in sheet or newest)
     const latestPoll = state.polls[state.polls.length - 1];
     const userChoice = state.votedPolls[latestPoll.pollId] || null;
     const hasVoted = userChoice === 'yes' || userChoice === 'no';
@@ -1592,7 +1578,6 @@
     dateInput.addEventListener('input', () => {
       state.filterDate = dateInput.value;
       renderBreakdownModal();
-      // restore focus
       const nextInput = document.getElementById('filter-date-input');
       if (nextInput) {
         nextInput.focus();
@@ -1947,29 +1932,503 @@
     document.body.removeChild(ta);
   }
 
-  // ==================== IN-APP MEETING MODAL (পাটওয়ারী সংসদ) ====================
+  // ==================== PEERJS AUDIO VOICE ROOM (পাটওয়ারী সংসদ) ====================
+  const voice = {
+    peer: null,
+    localStream: null,
+    isHost: false,
+    myName: '',
+    isMuted: false,
+    isSpeakerOn: true,
+    isHandRaised: false,
+    isGlobalMuted: false,
+    allowedByHost: false,
+    connections: new Map(), // peerId -> DataConnection (host uses this)
+    hostConn: null,         // participant's DataConnection to host
+    calls: new Map(),       // peerId -> MediaConnection
+    participants: []        // [{ id, name, isHost, isMuted, isHandRaised, allowedByHost }]
+  };
+
   function openMeetingModal() {
-    const backdrop = document.getElementById('meeting-modal-backdrop');
-    const container = document.getElementById('meeting-iframe-container');
-    if (!backdrop || !container) return;
-
-    container.innerHTML = '';
-    const iframe = document.createElement('iframe');
-    iframe.src = JITSI_MEET_URL;
-    iframe.className = 'meeting-iframe';
-    iframe.title = 'পাটওয়ারী সংসদ লাইভ মিটিং';
-    iframe.setAttribute('allow', 'camera; microphone; fullscreen; display-capture; autoplay');
-    iframe.setAttribute('allowfullscreen', 'true');
-    container.appendChild(iframe);
-
+    const backdrop = document.getElementById('voice-room-backdrop');
+    if (!backdrop) return;
     backdrop.classList.remove('hidden');
+    if (!voice.peer) {
+      document.getElementById('voice-lobby-view')?.classList.remove('hidden');
+      document.getElementById('voice-active-view')?.classList.add('hidden');
+      document.getElementById('voice-room-status').textContent = 'অডিও ভয়েস রুম';
+      const errEl = document.getElementById('voice-lobby-error');
+      if (errEl) errEl.classList.add('hidden');
+    }
   }
 
-  function closeMeetingModal() {
-    const backdrop = document.getElementById('meeting-modal-backdrop');
-    const container = document.getElementById('meeting-iframe-container');
-    if (backdrop) backdrop.classList.add('hidden');
-    if (container) container.innerHTML = '';
+  function closeLobbyModal() {
+    if (voice.peer) {
+      leaveVoiceRoom(false);
+    } else {
+      document.getElementById('voice-room-backdrop')?.classList.add('hidden');
+    }
+  }
+
+  function showVoiceLobbyError(msg) {
+    const el = document.getElementById('voice-lobby-error');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.remove('hidden');
+  }
+
+  function showVoiceAlert(msg) {
+    const el = document.getElementById('voice-alert-strip');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.remove('hidden');
+    setTimeout(() => {
+      if (el.textContent === msg) el.classList.add('hidden');
+    }, 5000);
+  }
+
+  async function requestMicStream() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error('আপনার ব্রাউজার মাইক্রোফোন সাপোর্ট করে না');
+    }
+    return navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+  }
+
+  function attachRemoteAudio(peerId, stream) {
+    const pool = document.getElementById('voice-audio-pool');
+    if (!pool) return;
+    let audio = document.getElementById(`vaudio-${peerId}`);
+    if (!audio) {
+      audio = document.createElement('audio');
+      audio.id = `vaudio-${peerId}`;
+      audio.autoplay = true;
+      audio.playsInline = true;
+      pool.appendChild(audio);
+    }
+    audio.srcObject = stream;
+    audio.volume = voice.isSpeakerOn ? 1 : 0.25;
+    audio.play().catch(() => {});
+  }
+
+  function removeRemoteAudio(peerId) {
+    const audio = document.getElementById(`vaudio-${peerId}`);
+    if (audio) {
+      audio.srcObject = null;
+      audio.remove();
+    }
+  }
+
+  function enterActiveVoiceUI() {
+    document.getElementById('voice-lobby-view')?.classList.add('hidden');
+    document.getElementById('voice-active-view')?.classList.remove('hidden');
+    document.getElementById('voice-host-controls')?.classList.toggle('hidden', !voice.isHost);
+    document.getElementById('voice-hand-btn')?.classList.toggle('hidden', voice.isHost);
+    document.getElementById('voice-room-status').textContent = voice.isHost
+      ? 'আপনি এই মিটিংয়ের হোস্ট'
+      : 'লাইভ অডিও কলে যুক্ত আছেন';
+    updateVoiceControlButtons();
+    renderVoiceParticipants();
+  }
+
+  function updateVoiceControlButtons() {
+    const micBtn = document.getElementById('voice-mic-btn');
+    const micIcon = document.getElementById('voice-mic-icon');
+    const micLabel = document.getElementById('voice-mic-label');
+    const lockedByHost = !voice.isHost && voice.isGlobalMuted && !voice.allowedByHost;
+
+    if (voice.localStream) {
+      voice.localStream.getAudioTracks().forEach((t) => {
+        t.enabled = !voice.isMuted && !lockedByHost;
+      });
+    }
+
+    if (micBtn && micIcon && micLabel) {
+      const effectivelyMuted = voice.isMuted || lockedByHost;
+      micBtn.classList.toggle('muted', effectivelyMuted);
+      micBtn.disabled = lockedByHost;
+      micIcon.textContent = lockedByHost ? '🔒' : (effectivelyMuted ? '🔇' : '🎙️');
+      micLabel.textContent = lockedByHost ? 'লক (মিউট)' : (effectivelyMuted ? 'মাইক বন্ধ' : 'মাইক চালু');
+    }
+
+    const spBtn = document.getElementById('voice-speaker-btn');
+    const spIcon = document.getElementById('voice-speaker-icon');
+    const spLabel = document.getElementById('voice-speaker-label');
+    if (spBtn && spIcon && spLabel) {
+      spBtn.classList.toggle('active', voice.isSpeakerOn);
+      spIcon.textContent = voice.isSpeakerOn ? '🔊' : '🔈';
+      spLabel.textContent = voice.isSpeakerOn ? 'স্পিকার অন' : 'স্পিকার কম';
+    }
+
+    const handBtn = document.getElementById('voice-hand-btn');
+    const handLabel = document.getElementById('voice-hand-label');
+    if (handBtn && handLabel) {
+      handBtn.classList.toggle('hand-active', voice.isHandRaised);
+      handLabel.textContent = voice.isHandRaised ? 'হাত নামান' : 'হ্যান্ড রেইজ';
+    }
+  }
+
+  function renderVoiceParticipants() {
+    const list = document.getElementById('voice-participants-list');
+    const countEl = document.getElementById('voice-participant-count');
+    if (!list || !countEl) return;
+
+    countEl.textContent = toBengaliNumber(voice.participants.length);
+    list.innerHTML = voice.participants.map((p) => {
+      const isMe = voice.peer && p.id === voice.peer.id;
+      const locked = !p.isHost && voice.isGlobalMuted && !p.allowedByHost;
+      const muted = p.isMuted || locked;
+      return `
+        <div class="voice-participant-row ${p.isHandRaised ? 'is-hand-raised' : ''}">
+          <div class="vp-left">
+            <div class="vp-avatar">${p.isHost ? '👑' : '👤'}</div>
+            <div class="vp-info">
+              <div class="vp-name-row">
+                <span class="vp-name">${escapeHtml(p.name)}${isMe ? ' (আপনি)' : ''}</span>
+                ${p.isHost ? '<span class="vp-badge vp-badge-host">হোস্ট</span>' : ''}
+                ${p.isHandRaised ? '<span class="vp-badge vp-badge-hand">✋ হাত তুলেছেন</span>' : ''}
+              </div>
+              <div class="vp-status">${muted ? '🔇 মিউট' : '🎙️ কথা বলতে পারবেন'}</div>
+            </div>
+          </div>
+          <div class="vp-actions">
+            ${(voice.isHost && !p.isHost) ? `
+              ${locked || p.isMuted
+                ? `<button type="button" class="vp-host-btn allow" data-allow-peer="${escapeHtml(p.id)}">আনমিউট</button>`
+                : `<button type="button" class="vp-host-btn mute" data-mute-peer="${escapeHtml(p.id)}">মিউট</button>`
+              }
+              ${p.isHandRaised ? `<button type="button" class="vp-host-btn" data-lower-peer="${escapeHtml(p.id)}">হাত নামান</button>` : ''}
+            ` : ''}
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    if (voice.isHost) {
+      list.querySelectorAll('[data-allow-peer]').forEach((btn) => {
+        btn.addEventListener('click', () => hostToggleParticipantMute(btn.getAttribute('data-allow-peer'), false));
+      });
+      list.querySelectorAll('[data-mute-peer]').forEach((btn) => {
+        btn.addEventListener('click', () => hostToggleParticipantMute(btn.getAttribute('data-mute-peer'), true));
+      });
+      list.querySelectorAll('[data-lower-peer]').forEach((btn) => {
+        btn.addEventListener('click', () => hostLowerHand(btn.getAttribute('data-lower-peer')));
+      });
+    }
+  }
+
+  function broadcastRoomState() {
+    if (!voice.isHost) return;
+    const msg = {
+      type: 'roomState',
+      isGlobalMuted: voice.isGlobalMuted,
+      participants: voice.participants
+    };
+    voice.connections.forEach((conn) => {
+      try { if (conn.open) conn.send(msg); } catch (_) {}
+    });
+    renderVoiceParticipants();
+  }
+
+  function hostToggleParticipantMute(peerId, shouldMute) {
+    voice.participants = voice.participants.map((p) => {
+      if (p.id === peerId) {
+        return {
+          ...p,
+          isMuted: shouldMute,
+          allowedByHost: !shouldMute,
+          isHandRaised: shouldMute ? p.isHandRaised : false
+        };
+      }
+      return p;
+    });
+    const conn = voice.connections.get(peerId);
+    if (conn && conn.open) {
+      conn.send({ type: shouldMute ? 'forceMute' : 'allowSpeak' });
+    }
+    broadcastRoomState();
+  }
+
+  function hostLowerHand(peerId) {
+    voice.participants = voice.participants.map((p) => (p.id === peerId ? { ...p, isHandRaised: false } : p));
+    const conn = voice.connections.get(peerId);
+    if (conn && conn.open) conn.send({ type: 'lowerHand' });
+    broadcastRoomState();
+  }
+
+  async function startVoiceAsHost() {
+    const nameInput = document.getElementById('voice-user-name');
+    const name = (nameInput?.value || '').trim();
+    if (!name) {
+      showVoiceLobbyError('মিটিংয়ে যোগ দিতে অবশ্যই আপনার নাম লিখুন');
+      return;
+    }
+    if (typeof Peer === 'undefined') {
+      showVoiceLobbyError('অডিও সিস্টেম লোড হচ্ছে, কয়েক সেকেন্ড পর আবার চেষ্টা করুন');
+      return;
+    }
+
+    try {
+      voice.localStream = await requestMicStream();
+    } catch (err) {
+      showVoiceLobbyError('মাইক্রোফোন পারমিশন পাওয়া যায়নি: অনুগ্রহ করে মাইক্রোফোন Allow করুন');
+      return;
+    }
+
+    voice.isHost = true;
+    voice.myName = name;
+    voice.isMuted = false;
+    voice.isGlobalMuted = false;
+    voice.isHandRaised = false;
+    voice.allowedByHost = true;
+
+    const peer = new Peer(VOICE_HOST_PEER_ID, {
+      config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }
+    });
+    voice.peer = peer;
+
+    peer.on('open', (id) => {
+      voice.participants = [{
+        id,
+        name,
+        isHost: true,
+        isMuted: false,
+        isHandRaised: false,
+        allowedByHost: true
+      }];
+      enterActiveVoiceUI();
+    });
+
+    peer.on('connection', (conn) => {
+      voice.connections.set(conn.peer, conn);
+      conn.on('data', (data) => {
+        if (!data || !data.type) return;
+        if (data.type === 'join') {
+          const exists = voice.participants.some((p) => p.id === conn.peer);
+          if (!exists) {
+            voice.participants.push({
+              id: conn.peer,
+              name: data.name || 'সদস্য',
+              isHost: false,
+              isMuted: voice.isGlobalMuted,
+              isHandRaised: false,
+              allowedByHost: !voice.isGlobalMuted
+            });
+          }
+          broadcastRoomState();
+        } else if (data.type === 'muteChange') {
+          voice.participants = voice.participants.map((p) => (p.id === conn.peer ? { ...p, isMuted: !!data.isMuted } : p));
+          broadcastRoomState();
+        } else if (data.type === 'handRaise') {
+          voice.participants = voice.participants.map((p) => (p.id === conn.peer ? { ...p, isHandRaised: !!data.isHandRaised } : p));
+          if (data.isHandRaised) {
+            const person = voice.participants.find((p) => p.id === conn.peer);
+            const alertMsg = `✋ ${person?.name || 'একজন সদস্য'} কথা বলার অনুমতি চাচ্ছেন`;
+            showVoiceAlert(alertMsg);
+            voice.connections.forEach((c) => {
+              try { if (c.open) c.send({ type: 'alert', message: alertMsg }); } catch (_) {}
+            });
+          }
+          broadcastRoomState();
+        }
+      });
+      conn.on('close', () => {
+        voice.connections.delete(conn.peer);
+        voice.calls.delete(conn.peer);
+        voice.participants = voice.participants.filter((p) => p.id !== conn.peer);
+        removeRemoteAudio(conn.peer);
+        broadcastRoomState();
+      });
+    });
+
+    peer.on('call', (call) => {
+      call.answer(voice.localStream);
+      voice.calls.set(call.peer, call);
+      call.on('stream', (remoteStream) => attachRemoteAudio(call.peer, remoteStream));
+      call.on('close', () => removeRemoteAudio(call.peer));
+    });
+
+    peer.on('error', (err) => {
+      if (err && err.type === 'unavailable-id') {
+        showVoiceLobbyError('একটি মিটিং ইতিমধ্যেই চলমান আছে! দয়া করে "Join Meeting" বাটনে ক্লিক করুন।');
+      } else {
+        showVoiceLobbyError('মিটিং শুরু করতে সমস্যা হয়েছে: ' + (err.message || err.type));
+      }
+      leaveVoiceRoom(true);
+    });
+  }
+
+  async function joinVoiceMeeting() {
+    const nameInput = document.getElementById('voice-user-name');
+    const name = (nameInput?.value || '').trim();
+    if (!name) {
+      showVoiceLobbyError('মিটিংয়ে যোগ দিতে অবশ্যই আপনার নাম লিখুন');
+      return;
+    }
+    if (typeof Peer === 'undefined') {
+      showVoiceLobbyError('অডিও সিস্টেম লোড হচ্ছে, কয়েক সেকেন্ড পর আবার চেষ্টা করুন');
+      return;
+    }
+
+    try {
+      voice.localStream = await requestMicStream();
+    } catch (err) {
+      showVoiceLobbyError('মাইক্রোফোন পারমিশন পাওয়া যায়নি: অনুগ্রহ করে মাইক্রোফোন Allow করুন');
+      return;
+    }
+
+    voice.isHost = false;
+    voice.myName = name;
+    voice.isMuted = false;
+    voice.isGlobalMuted = false;
+    voice.isHandRaised = false;
+    voice.allowedByHost = false;
+
+    const peer = new Peer({
+      config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }
+    });
+    voice.peer = peer;
+
+    peer.on('open', () => {
+      const conn = peer.connect(VOICE_HOST_PEER_ID, { reliable: true });
+      voice.hostConn = conn;
+
+      conn.on('open', () => {
+        conn.send({ type: 'join', name });
+        const call = peer.call(VOICE_HOST_PEER_ID, voice.localStream);
+        voice.calls.set(VOICE_HOST_PEER_ID, call);
+        call.on('stream', (remoteStream) => attachRemoteAudio(VOICE_HOST_PEER_ID, remoteStream));
+        enterActiveVoiceUI();
+      });
+
+      conn.on('data', (data) => {
+        if (!data || !data.type) return;
+        if (data.type === 'roomState') {
+          voice.isGlobalMuted = !!data.isGlobalMuted;
+          voice.participants = Array.isArray(data.participants) ? data.participants : [];
+          const me = voice.participants.find((p) => p.id === voice.peer?.id);
+          if (me) {
+            voice.allowedByHost = !!me.allowedByHost;
+            voice.isHandRaised = !!me.isHandRaised;
+            if (voice.isGlobalMuted && !voice.allowedByHost) {
+              voice.isMuted = true;
+            }
+          }
+          updateVoiceControlButtons();
+          renderVoiceParticipants();
+        } else if (data.type === 'forceMute') {
+          voice.isMuted = true;
+          voice.allowedByHost = false;
+          updateVoiceControlButtons();
+          showVoiceAlert('🔇 হোস্ট আপনার মাইক্রোফোন মিউট করেছেন');
+        } else if (data.type === 'allowSpeak') {
+          voice.isMuted = false;
+          voice.allowedByHost = true;
+          voice.isHandRaised = false;
+          updateVoiceControlButtons();
+          showVoiceAlert('🎙️ হোস্ট আপনাকে কথা বলার অনুমতি দিয়েছেন');
+        } else if (data.type === 'lowerHand') {
+          voice.isHandRaised = false;
+          updateVoiceControlButtons();
+        } else if (data.type === 'alert' && data.message) {
+          showVoiceAlert(data.message);
+        } else if (data.type === 'endMeeting') {
+          showToast('হোস্ট মিটিংটি শেষ করেছেন');
+          leaveVoiceRoom(false);
+        }
+      });
+
+      conn.on('close', () => {
+        showToast('হোস্টের সাথে সংযোগ বিচ্ছিন্ন হয়েছে');
+        leaveVoiceRoom(false);
+      });
+    });
+
+    peer.on('error', () => {
+      showVoiceLobbyError('কোনো চলমান মিটিং পাওয়া যায়নি। আপনি চাইলে "Create Meeting" দিয়ে মিটিং শুরু করতে পারেন।');
+      leaveVoiceRoom(true);
+    });
+  }
+
+  function leaveVoiceRoom(keepBackdropOpen = false) {
+    if (voice.isHost) {
+      voice.connections.forEach((conn) => {
+        try { if (conn.open) conn.send({ type: 'endMeeting' }); } catch (_) {}
+      });
+    }
+    if (voice.localStream) {
+      voice.localStream.getTracks().forEach((t) => t.stop());
+      voice.localStream = null;
+    }
+    voice.calls.forEach((c) => { try { c.close(); } catch (_) {} });
+    voice.calls.clear();
+    voice.connections.forEach((c) => { try { c.close(); } catch (_) {} });
+    voice.connections.clear();
+    if (voice.hostConn) { try { voice.hostConn.close(); } catch (_) {} voice.hostConn = null; }
+    if (voice.peer) { try { voice.peer.destroy(); } catch (_) {} voice.peer = null; }
+
+    const pool = document.getElementById('voice-audio-pool');
+    if (pool) pool.innerHTML = '';
+
+    voice.isHost = false;
+    voice.participants = [];
+    voice.isHandRaised = false;
+    voice.isMuted = false;
+
+    document.getElementById('voice-active-view')?.classList.add('hidden');
+    document.getElementById('voice-lobby-view')?.classList.remove('hidden');
+    if (!keepBackdropOpen) {
+      document.getElementById('voice-room-backdrop')?.classList.add('hidden');
+    }
+  }
+
+  function toggleVoiceMic() {
+    if (!voice.isHost && voice.isGlobalMuted && !voice.allowedByHost) {
+      showToast('হোস্ট সবার মাইক্রোফোন লক করে রেখেছেন। কথা বলতে "হ্যান্ড রেইজ" করুন।');
+      return;
+    }
+    voice.isMuted = !voice.isMuted;
+    updateVoiceControlButtons();
+    if (voice.isHost) {
+      voice.participants = voice.participants.map((p) => (p.id === voice.peer?.id ? { ...p, isMuted: voice.isMuted } : p));
+      broadcastRoomState();
+    } else if (voice.hostConn && voice.hostConn.open) {
+      voice.hostConn.send({ type: 'muteChange', isMuted: voice.isMuted });
+    }
+  }
+
+  function toggleVoiceSpeaker() {
+    voice.isSpeakerOn = !voice.isSpeakerOn;
+    document.querySelectorAll('#voice-audio-pool audio').forEach((audio) => {
+      audio.volume = voice.isSpeakerOn ? 1 : 0.25;
+    });
+    updateVoiceControlButtons();
+  }
+
+  function toggleHandRaise() {
+    if (voice.isHost) return;
+    voice.isHandRaised = !voice.isHandRaised;
+    updateVoiceControlButtons();
+    if (voice.hostConn && voice.hostConn.open) {
+      voice.hostConn.send({ type: 'handRaise', isHandRaised: voice.isHandRaised });
+    }
+  }
+
+  function hostMuteAll(shouldMuteAll) {
+    if (!voice.isHost) return;
+    voice.isGlobalMuted = shouldMuteAll;
+    voice.participants = voice.participants.map((p) => {
+      if (p.isHost) return p;
+      return {
+        ...p,
+        isMuted: shouldMuteAll,
+        allowedByHost: !shouldMuteAll
+      };
+    });
+    voice.connections.forEach((conn) => {
+      try { if (conn.open) conn.send({ type: shouldMuteAll ? 'forceMute' : 'allowSpeak' }); } catch (_) {}
+    });
+    broadcastRoomState();
+    showVoiceAlert(shouldMuteAll ? '🔇 সবার মাইক্রোফোন লক করে মিউট করা হয়েছে' : '🎙️ সবার জন্য মাইক্রোফোন উন্মুক্ত করা হয়েছে');
   }
 
   // ==================== PWA INSTALL PROMPT & SERVICE WORKER ====================
@@ -2061,7 +2520,6 @@
   }
 
   async function triggerNativeInstall() {
-    // If inside imo or another Android in-app WebView, open directly in Google Chrome
     if (isAndroidDevice() && isInAppBrowser()) {
       openInChrome();
       return;
@@ -2105,7 +2563,6 @@
         });
       });
 
-      // Check for SW updates periodically
       setInterval(() => {
         reg.update().catch(() => {});
       }, 60 * 1000);
@@ -2127,7 +2584,6 @@
 
   // ==================== INITIALIZATION ====================
   function init() {
-    // Load cached data immediately
     const cached = loadJsonStorage(STORAGE.CACHE_DATA, null);
     if (cached) {
       state.members = Array.isArray(cached.members) ? cached.members : [];
@@ -2136,11 +2592,9 @@
       state.polls = Array.isArray(cached.polls) ? cached.polls : [];
     }
 
-    // Unlock audio on user gesture
     document.addEventListener('pointerdown', unlockAudio);
     document.addEventListener('keydown', unlockAudio);
 
-    // Login listeners
     document.getElementById('login-form').addEventListener('submit', (e) => {
       e.preventDefault();
       handleLoginSubmit(document.getElementById('pin-input').value);
@@ -2151,9 +2605,18 @@
       input.type = input.type === 'password' ? 'text' : 'password';
     });
 
-    // Header actions
+    // Header & Voice Room ("পাটওয়ারী সংসদ") actions
     document.getElementById('sangsad-meet-btn').addEventListener('click', openMeetingModal);
-    document.getElementById('close-meeting-btn').addEventListener('click', closeMeetingModal);
+    document.getElementById('voice-close-lobby-btn').addEventListener('click', closeLobbyModal);
+    document.getElementById('voice-create-btn').addEventListener('click', startVoiceAsHost);
+    document.getElementById('voice-join-btn').addEventListener('click', joinVoiceMeeting);
+    document.getElementById('voice-mic-btn').addEventListener('click', toggleVoiceMic);
+    document.getElementById('voice-speaker-btn').addEventListener('click', toggleVoiceSpeaker);
+    document.getElementById('voice-hand-btn').addEventListener('click', toggleHandRaise);
+    document.getElementById('voice-leave-btn').addEventListener('click', () => leaveVoiceRoom(false));
+    document.getElementById('host-mute-all-btn').addEventListener('click', () => hostMuteAll(true));
+    document.getElementById('host-allow-all-btn').addEventListener('click', () => hostMuteAll(false));
+
     document.getElementById('refresh-btn').addEventListener('click', () => fetchData(false));
     document.getElementById('logout-btn').addEventListener('click', handleLogout);
 
