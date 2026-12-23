@@ -38,7 +38,6 @@
     pollTimerId: null,
     audioCtx: null,
     swWaitingWorker: null,
-    deferredInstallPrompt: null,
     appInstalledNow: false,
     breakdownTab: 0,
     filterYear: 'সকল',
@@ -46,15 +45,24 @@
     filterDate: ''
   };
 
-  // Capture beforeinstallprompt early so it is never missed
+  // Capture beforeinstallprompt immediately when script loads (and read any early head-captured event)
+  let deferredPrompt = window.__deferredInstallPrompt || null;
+
+  window.__onBeforeInstallPromptReady = (e) => {
+    deferredPrompt = e;
+    evaluateInstallBanner();
+  };
+
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
-    state.deferredInstallPrompt = e;
+    deferredPrompt = e;
+    window.__deferredInstallPrompt = e;
     evaluateInstallBanner();
   });
 
   window.addEventListener('appinstalled', () => {
-    state.deferredInstallPrompt = null;
+    deferredPrompt = null;
+    window.__deferredInstallPrompt = null;
     state.appInstalledNow = true;
     hideInstallBanner();
     showToast('পাটওয়ারী লিল্লাহি ফান্ড অ্যাপ সফলভাবে ইনস্টল হয়েছে');
@@ -1988,10 +1996,15 @@
       return;
     }
 
-    // Always show permanent Install Banner in browser mode until installed / opened as Standalone PWA
-    descEl.textContent = state.deferredInstallPrompt
-      ? 'এক ক্লিকেই আপনার মোবাইলে সরাসরি অ্যাপটি ইনস্টল করুন'
-      : 'মোবাইলে সরাসরি ব্যবহার করতে অ্যাপটি ইনস্টল করুন';
+    const activePrompt = deferredPrompt || window.__deferredInstallPrompt;
+    if (activePrompt) {
+      descEl.textContent = '১ ক্লিকেই সরাসরি আপনার ফোনে অ্যাপটি ইনস্টল করুন';
+    } else if (isIosDevice()) {
+      descEl.textContent = "Share আইকনে ক্লিক করে 'Add to Home Screen' সিলেক্ট করুন";
+    } else {
+      descEl.textContent = 'মোবাইলে সরাসরি ব্যবহার করতে অ্যাপটি ইনস্টল করুন';
+    }
+
     installBtn.classList.remove('hidden');
     banner.style.display = 'flex';
     banner.classList.remove('hidden');
@@ -2007,46 +2020,26 @@
     document.body.classList.remove('install-banner-visible');
   }
 
-  function openManualInstallGuidePopup() {
-    const guideText = isIosDevice()
-      ? "নিচের Share আইকনে ক্লিক করে 'Add to Home Screen' সিলেক্ট করুন"
-      : "উপরের ডানপাশের ৩-ডট (⋮) মেনুতে ক্লিক করে 'Install app' সিলেক্ট করুন";
-
-    openModal(`
-      <div class="modal-header">
-        <span class="modal-title">📲 অ্যাপ ইনস্টল নির্দেশিকা</span>
-        <button type="button" class="modal-close-btn" id="modal-close-x">✕</button>
-      </div>
-      <div class="modal-body" style="text-align:center;">
-        <img src="./icons/icon-192.png" alt="অ্যাপ আইকন" style="width:64px;height:64px;border-radius:14px;border:2px solid var(--harvest-gold);margin-bottom:12px;" />
-        <p style="font-size:16px;font-weight:700;color:var(--village-green-dark);line-height:1.55;">
-          ${escapeHtml(guideText)}
-        </p>
-      </div>
-      <div class="modal-footer">
-        <button type="button" id="modal-install-guide-ok" class="btn btn-primary btn-full" style="margin-top:0;">বুঝেছি</button>
-      </div>
-    `);
-
-    document.getElementById('modal-close-x').addEventListener('click', closeModal);
-    document.getElementById('modal-install-guide-ok').addEventListener('click', closeModal);
-  }
-
   async function triggerNativeInstall() {
-    if (!state.deferredInstallPrompt) {
-      openManualInstallGuidePopup();
+    const promptEvent = deferredPrompt || window.__deferredInstallPrompt;
+    if (promptEvent) {
+      try {
+        promptEvent.prompt();
+        const choiceResult = await promptEvent.userChoice;
+        if (choiceResult && choiceResult.outcome === 'accepted') {
+          state.appInstalledNow = true;
+          hideInstallBanner();
+        }
+        deferredPrompt = null;
+        window.__deferredInstallPrompt = null;
+      } catch (_) {}
       return;
     }
-    try {
-      state.deferredInstallPrompt.prompt();
-      const choiceResult = await state.deferredInstallPrompt.userChoice;
-      if (choiceResult && choiceResult.outcome === 'accepted') {
-        state.appInstalledNow = true;
-        hideInstallBanner();
-      }
-      state.deferredInstallPrompt = null;
-    } catch (_) {
-      openManualInstallGuidePopup();
+
+    if (isIosDevice()) {
+      showToast("নিচের Share আইকনে ক্লিক করে 'Add to Home Screen' সিলেক্ট করুন");
+    } else {
+      showToast('ইনস্টল প্রম্পট প্রস্তুত হচ্ছে, অনুগ্রহ করে কয়েক সেকেন্ড পর আবার চাপুন');
     }
   }
 
