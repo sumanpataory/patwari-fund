@@ -2058,7 +2058,13 @@
     seqCounter: 0,
     expectedHost: null,   // হোস্ট বদলের সময় কে নতুন হোস্ট হবে
     leaving: false,
-    handingOver: false
+    handingOver: false,
+    sendStream: null,      // যা অন্যদের পাঠানো হয় (অডিও + ভিডিও/প্লেসহোল্ডার)
+    placeholderVideo: null,
+    camTrack: null,
+    camOn: false,
+    camFacing: 'user',
+    remoteStreams: {}
   };
   const VOICE_OWNER_KEY = 'patwari_voice_owner_secret';
 
@@ -2226,6 +2232,8 @@
     if (!list) return;
     const row = list.querySelector(`.voice-participant[data-peer="${CSS && CSS.escape ? CSS.escape(id) : id}"]`);
     if (row) row.classList.toggle('speaking', !!speaking);
+    const tile = document.querySelector(`.voice-video-tile[data-vpeer="${CSS && CSS.escape ? CSS.escape(id) : id}"]`);
+    if (tile) tile.classList.toggle('speaking', !!speaking);
   }
 
   function voiceRefreshSpeakingMarks() {
@@ -2321,7 +2329,7 @@
       throw new Error('nomedia');
     }
     return navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
       video: false
     });
   }
@@ -2336,6 +2344,222 @@
     }
     localStorage.setItem(VOICE_NAME_KEY, name);
     return name.slice(0, 40);
+  }
+
+  // ==================== লো-নেট অপটিমাইজেশন ও ভিডিও ====================
+  // Opus: FEC (প্যাকেট হারালেও শব্দ ঠিক রাখে), মোনো, কম বিটরেট — দুর্বল নেটেও কথা পরিষ্কার
+  function voiceSdpTransform(sdp) {
+    try {
+      const m = sdp.match(/a=rtpmap:(\d+) opus\/48000/i);
+      if (!m) return sdp;
+      const pt = m[1];
+      const want = {
+        useinbandfec: '1', usedtx: '0', stereo: '0', 'sprop-stereo': '0',
+        maxaveragebitrate: '28000', maxplaybackrate: '16000', minptime: '10'
+      };
+      const re = new RegExp('a=fmtp:' + pt + ' ([^\\r\\n]*)');
+      if (re.test(sdp)) {
+        return sdp.replace(re, (all, p) => {
+          const map = {};
+          p.split(';').forEach((kv) => {
+            const i = kv.indexOf('=');
+            if (i > 0) map[kv.slice(0, i).trim()] = kv.slice(i + 1).trim();
+          });
+          Object.assign(map, want);
+          return 'a=fmtp:' + pt + ' ' + Object.entries(map).map(([k, v]) => k + '=' + v).join(';');
+        });
+      }
+      const line = 'a=fmtp:' + pt + ' ' + Object.entries(want).map(([k, v]) => k + '=' + v).join(';');
+      return sdp.replace(new RegExp('(a=rtpmap:' + pt + ' opus/48000[^\\r\\n]*)'), '$1\r\n' + line);
+    } catch (_) {
+      return sdp;
+    }
+  }
+  const VOICE_CALL_OPTS = { sdpTransform: voiceSdpTransform };
+
+  // ক্যামেরা বন্ধ থাকলে ভিডিওর জায়গায় খুব ছোট কালো ছবি (প্রায় শূন্য ডেটা) — পরে কল না ভেঙেই ক্যামেরা চালু করা যায়
+  function voiceMakePlaceholderVideo() {
+    try {
+      const c = document.createElement('canvas');
+      c.width = 16; c.height = 12;
+      const g = c.getContext('2d');
+      g.fillStyle = '#000';
+      g.fillRect(0, 0, 16, 12);
+      if (!c.captureStream) return null;
+      const track = c.captureStream(1).getVideoTracks()[0];
+      if (track) track.enabled = false;
+      return track || null;
+    } catch (_) { return null; }
+  }
+
+  function voiceVideoSender(call) {
+    try {
+      const pc = call && call.peerConnection;
+      if (!pc) return null;
+      const t = pc.getTransceivers().find((tr) =>
+        (tr.sender && tr.sender.track && tr.sender.track.kind === 'video') ||
+        (tr.receiver && tr.receiver.track && tr.receiver.track.kind === 'video'));
+      return t ? t.sender : null;
+    } catch (_) { return null; }
+  }
+
+  async function voiceTuneConnection(call) {
+    try {
+      const pc = call && call.peerConnection;
+      if (!pc) return;
+      for (const s of pc.getSenders()) {
+        if (!s.track && s !== voiceVideoSender(call)) continue;
+        const kind = s.track ? s.track.kind : 'video';
+        const p = s.getParameters();
+        if (!p.encodings || !p.encodings.length) p.encodings = [{}];
+        if (kind === 'audio') {
+          p.encodings[0].maxBitrate = 32000;
+          p.encodings[0].priority = 'high';
+          p.encodings[0].networkPriority = 'high';
+        } else {
+          p.encodings[0].maxBitrate = 160000;
+          p.encodings[0].maxFramerate = 15;
+          p.encodings[0].priority = 'low';
+          p.encodings[0].networkPriority = 'low';
+        }
+        try { await s.setParameters(p); } catch (_) {}
+      }
+      // একটু বড় জিটার-বাফার: দুর্বল নেটে কথা কেটে যাওয়া কমে (সামান্য দেরি হয়)
+      pc.getReceivers().forEach((r) => {
+        try {
+          if (r.track && r.track.kind === 'audio' && 'jitterBufferTarget' in r) r.jitterBufferTarget = 250;
+        } catch (_) {}
+      });
+    } catch (_) {}
+  }
+
+  async function voiceToggleCamera() {
+    if (!voice.joined) return;
+    if (!voice.placeholderVideo) {
+      showToast('এই ফোন/ব্রাউজারে ভিডিও সাপোর্ট করে না');
+      return;
+    }
+    if (voice.camOn) {
+      voiceSetVideoTrack(voice.placeholderVideo);
+      if (voice.camTrack) { try { voice.camTrack.stop(); } catch (_) {} }
+      voice.camTrack = null;
+      voice.camOn = false;
+    } else {
+      try {
+        const s = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: voice.camFacing || 'user',
+            width: { ideal: 320 }, height: { ideal: 240 },
+            frameRate: { ideal: 12, max: 15 }
+          },
+          audio: false
+        });
+        const track = s.getVideoTracks()[0];
+        try { track.contentHint = 'motion'; } catch (_) {}
+        voice.camTrack = track;
+        voice.camOn = true;
+        voiceSetVideoTrack(track);
+      } catch (_) {
+        showToast('ক্যামেরার অনুমতি দরকার। ব্রাউজারের সেটিংস থেকে Camera Allow করুন।');
+        return;
+      }
+    }
+    voiceUpdateControls();
+    if (voice.isHost) voiceBroadcastRoster();
+    else voiceSendToHost({ type: 'state', micOn: voice.micOn, camOn: voice.camOn });
+    voiceRenderVideos();
+  }
+
+  async function voiceFlipCamera() {
+    if (!voice.camOn) return;
+    voice.camFacing = voice.camFacing === 'environment' ? 'user' : 'environment';
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: voice.camFacing, width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 12, max: 15 } },
+        audio: false
+      });
+      const track = s.getVideoTracks()[0];
+      const old = voice.camTrack;
+      voice.camTrack = track;
+      voiceSetVideoTrack(track);
+      if (old) { try { old.stop(); } catch (_) {} }
+      voiceRenderVideos();
+    } catch (_) {
+      voice.camFacing = voice.camFacing === 'environment' ? 'user' : 'environment';
+    }
+  }
+
+  function voiceSetVideoTrack(track) {
+    const ss = voice.sendStream;
+    if (ss) {
+      ss.getVideoTracks().forEach((t) => ss.removeTrack(t));
+      if (track) ss.addTrack(track);
+    }
+    Object.values(voice.calls).forEach((call) => {
+      const sender = voiceVideoSender(call);
+      if (sender) sender.replaceTrack(track).catch(() => {});
+    });
+  }
+
+  // ---------- ভিডিও গ্রিড ----------
+  function voiceRenderVideos() {
+    const grid = vEl('voice-video-grid');
+    if (!grid) return;
+    const want = [];
+    if (voice.joined && voice.camOn && voice.camTrack) {
+      want.push({ id: voice.myId, name: voice.myName + ' (আপনি)', self: true });
+    }
+    Object.entries(voice.roster).forEach(([id, p]) => {
+      if (id === voice.myId) return;
+      if (p.camOn && voice.remoteStreams[id]) want.push({ id, name: p.name, self: false });
+    });
+    const wantIds = new Set(want.map((w) => w.id));
+    grid.querySelectorAll('.voice-video-tile').forEach((tile) => {
+      if (!wantIds.has(tile.getAttribute('data-vpeer'))) {
+        const v = tile.querySelector('video');
+        if (v) v.srcObject = null;
+        tile.remove();
+      }
+    });
+    want.forEach((w) => {
+      let tile = grid.querySelector(`.voice-video-tile[data-vpeer="${CSS && CSS.escape ? CSS.escape(w.id) : w.id}"]`);
+      if (!tile) {
+        tile = document.createElement('div');
+        tile.className = 'voice-video-tile' + (w.self ? ' self' : '');
+        tile.setAttribute('data-vpeer', w.id);
+        const v = document.createElement('video');
+        v.autoplay = true;
+        v.muted = true; // শব্দ আসে আলাদা অডিও থেকে
+        v.setAttribute('playsinline', 'true');
+        tile.appendChild(v);
+        const label = document.createElement('div');
+        label.className = 'voice-video-name';
+        tile.appendChild(label);
+        if (w.self) {
+          const flip = document.createElement('button');
+          flip.type = 'button';
+          flip.className = 'voice-video-flip';
+          flip.textContent = '🔄';
+          flip.title = 'ক্যামেরা ঘোরান';
+          flip.addEventListener('click', voiceFlipCamera);
+          tile.appendChild(flip);
+        }
+        grid.appendChild(tile);
+      }
+      const v = tile.querySelector('video');
+      const src = w.self ? new MediaStream([voice.camTrack]) : voice.remoteStreams[w.id];
+      if (w.self) {
+        if (!v.srcObject || v.srcObject.getVideoTracks()[0] !== voice.camTrack) v.srcObject = src;
+      } else if (v.srcObject !== src) {
+        v.srcObject = src;
+      }
+      const pp = v.play();
+      if (pp && pp.catch) pp.catch(() => {});
+      tile.querySelector('.voice-video-name').textContent = w.name;
+    });
+    grid.classList.toggle('hidden', want.length === 0);
+    grid.classList.toggle('one', want.length === 1);
+    voiceRefreshSpeakingMarks();
   }
 
   function voiceApplyMicTrack() {
@@ -2359,6 +2583,15 @@
 
     try {
       voice.localStream = await voiceGetMic();
+      voice.localStream.getAudioTracks().forEach((t) => { try { t.contentHint = 'speech'; } catch (_) {} });
+      voice.placeholderVideo = voiceMakePlaceholderVideo();
+      voice.camOn = false;
+      voice.camTrack = null;
+      voice.remoteStreams = {};
+      voice.sendStream = new MediaStream([
+        ...voice.localStream.getAudioTracks(),
+        ...(voice.placeholderVideo ? [voice.placeholderVideo] : [])
+      ]);
     } catch (_) {
       voiceSetLobbyBusy(false);
       voiceSetStatus('অডিও ভয়েস রুম');
@@ -2391,7 +2624,7 @@
     peer.on('connection', (conn) => { try { conn.close(); } catch (_) {} });
 
     peer.on('call', (call) => {
-      call.answer(voice.localStream);
+      call.answer(voice.sendStream || voice.localStream, VOICE_CALL_OPTS);
       voiceWireCall(call);
     });
 
@@ -2467,6 +2700,7 @@
       type: 'hello',
       name: voice.myName,
       micOn: voice.micOn,
+      camOn: voice.camOn,
       rejoin: !!rejoin,
       seq: mine && typeof mine.seq === 'number' ? mine.seq : null,
       ownerSecret
@@ -2700,6 +2934,7 @@
         micOn: !!msg.micOn,
         locked: lockNew,
         hand: false,
+        camOn: !!msg.camOn,
         seq
       };
       conn.send({ type: 'welcome', locked: lockNew });
@@ -2713,6 +2948,7 @@
       }
     } else if (msg.type === 'state' && voice.roster[id]) {
       voice.roster[id].micOn = !!msg.micOn;
+      if (typeof msg.camOn === 'boolean') voice.roster[id].camOn = msg.camOn;
       voiceBroadcastRoster();
     } else if (msg.type === 'hand' && voice.roster[id]) {
       voice.roster[id].hand = !!msg.raised;
@@ -2725,6 +2961,7 @@
     if (!voice.isHost) return;
     if (voice.roster[voice.myId]) {
       voice.roster[voice.myId].micOn = voice.micOn;
+      voice.roster[voice.myId].camOn = voice.camOn;
     }
     const payload = { type: 'roster', roster: voice.roster, hostId: voice.myId, ownerHash: voice.ownerHash };
     Object.values(voice.conns).forEach((c) => {
@@ -2825,7 +3062,7 @@
       const target = voice.roster[id];
       if (target.isHost || voice.myId > id) {
         try {
-          const call = voice.peer.call(id, voice.localStream);
+          const call = voice.peer.call(id, voice.sendStream || voice.localStream, VOICE_CALL_OPTS);
           if (call) voiceWireCall(call);
         } catch (_) {}
       }
@@ -2870,6 +3107,14 @@
         audio.srcObject = remote;
         voiceAttachMeter(id, remote);
       }
+      voice.remoteStreams[id] = remote;
+      voiceTuneConnection(call);
+      // কল চলাকালীন ক্যামেরা চালু থাকলে নতুন কলেও ভিডিও যাবে
+      if (voice.camOn && voice.camTrack) {
+        const vs = voiceVideoSender(call);
+        if (vs && vs.track !== voice.camTrack) vs.replaceTrack(voice.camTrack).catch(() => {});
+      }
+      voiceRenderVideos();
       audio.muted = !voice.speakerOn;
       audio.volume = 1;
       const p = audio.play();
@@ -2884,7 +3129,9 @@
     const call = voice.calls[id];
     delete voice.calls[id];
     delete voice.linkState[id];
+    delete voice.remoteStreams[id];
     voiceDetachMeter(id);
+    voiceRenderVideos();
     if (call) { try { call.close(); } catch (_) {} }
     const audio = document.getElementById('voice-audio-' + id);
     if (audio) { audio.srcObject = null; audio.remove(); }
@@ -2900,7 +3147,7 @@
     voiceApplyMicTrack();
     voiceUpdateControls();
     if (voice.isHost) voiceBroadcastRoster();
-    else voiceSendToHost({ type: 'state', micOn: voice.micOn });
+    else voiceSendToHost({ type: 'state', micOn: voice.micOn, camOn: voice.camOn });
   }
 
   function voiceToggleSpeaker() {
@@ -2939,6 +3186,10 @@
     }
     if (vEl('voice-hand-label')) vEl('voice-hand-label').textContent = voice.handRaised ? 'হাত নামান' : 'হ্যান্ড রেইজ';
     if (vEl('voice-leave-label')) vEl('voice-leave-label').textContent = 'Leave Meeting';
+    const camBtn = vEl('voice-cam-btn');
+    if (camBtn) camBtn.classList.toggle('active', voice.camOn);
+    if (vEl('voice-cam-icon')) vEl('voice-cam-icon').textContent = voice.camOn ? '📹' : '📷';
+    if (vEl('voice-cam-label')) vEl('voice-cam-label').textContent = voice.camOn ? 'ক্যামেরা অন' : 'ক্যামেরা অফ';
   }
 
   function voiceEscape(s) {
@@ -2969,7 +3220,7 @@
           <div class="voice-p-avatar">${voiceEscape((p.name || '?').trim().charAt(0))}</div>
           <div class="voice-p-info">
             <div class="voice-p-name">${voiceEscape(p.name)}${me} ${p.isHost ? '<span class="voice-host-tag">👑 হোস্ট</span>' : ''}${p.hand ? ' <span class="voice-hand-tag">✋</span>' : ''} <span class="voice-speak-ind" title="কথা বলছেন">🎙️</span></div>
-            <div class="voice-p-state">${p.hand ? '✋ অনুমতি চাইছেন · ' : ''}${p.locked ? '🔒 হোস্ট মিউট' : (speaking ? '🎙️ মাইক চালু' : '🔇 মাইক বন্ধ')}${link}</div>
+            <div class="voice-p-state">${p.hand ? '✋ অনুমতি চাইছেন · ' : ''}${p.locked ? '🔒 হোস্ট মিউট' : (speaking ? '🎙️ মাইক চালু' : '🔇 মাইক বন্ধ')}${p.camOn ? ' · 📹' : ''}${link}</div>
           </div>
           ${hostCtrl}
         </div>`;
@@ -2983,10 +3234,18 @@
       });
     }
     voiceRefreshSpeakingMarks();
+    voiceRenderVideos();
   }
 
   function voiceCleanup() {
     voiceStopMeters();
+    if (voice.camTrack) { try { voice.camTrack.stop(); } catch (_) {} }
+    if (voice.placeholderVideo) { try { voice.placeholderVideo.stop(); } catch (_) {} }
+    voice.camTrack = null;
+    voice.placeholderVideo = null;
+    voice.camOn = false;
+    voice.sendStream = null;
+    voice.remoteStreams = {};
     try { if (voice.anchor && !voice.anchor.destroyed) voice.anchor.destroy(); } catch (_) {}
     voice.anchor = null;
     voice.isOwnerHost = false;
@@ -3048,6 +3307,7 @@
     bindEvent('voice-mic-btn', 'click', voiceToggleMic);
     bindEvent('voice-speaker-btn', 'click', voiceToggleSpeaker);
     bindEvent('voice-hand-btn', 'click', voiceToggleHand);
+    bindEvent('voice-cam-btn', 'click', voiceToggleCamera);
     bindEvent('voice-leave-btn', 'click', () => voiceLeave(false));
     bindEvent('host-mute-all-btn', 'click', voiceHostMuteAll);
     bindEvent('host-allow-all-btn', 'click', voiceHostAllowAll);

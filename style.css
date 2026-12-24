@@ -1903,3 +1903,46 @@ body.install-banner-visible .login-screen {
   background: var(--balance-gold-bg); color: var(--harvest-gold-dark); white-space: nowrap;
 }
 .voice-ctrl-btn#voice-hand-btn.active { background: var(--balance-gold-bg); border-color: var(--harvest-gold); color: var(--harvest-gold-dark); }
+
+/* ==================== ভিডিও গ্রিড ==================== */
+.voice-video-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+  max-height: 46vh;
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+.voice-video-grid.one { grid-template-columns: 1fr; }
+.voice-video-tile {
+  position: relative;
+  background: #0F1710;
+  border: 2px solid var(--card-border);
+  border-radius: 12px;
+  overflow: hidden;
+  aspect-ratio: 4 / 3;
+}
+.voice-video-tile video {
+  width: 100%; height: 100%;
+  object-fit: cover; display: block; background: #0F1710;
+}
+.voice-video-tile.self video { transform: scaleX(-1); }
+.voice-video-tile.speaking { border-color: var(--leaf-green); box-shadow: 0 0 0 3px rgba(76, 175, 80, 0.45); }
+.voice-video-name {
+  position: absolute; left: 6px; bottom: 6px; right: 40px;
+  background: rgba(11, 54, 16, 0.75); color: #fff;
+  font-size: 11px; font-weight: 700;
+  padding: 2px 8px; border-radius: 999px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.voice-video-flip {
+  position: absolute; right: 6px; bottom: 6px;
+  width: 30px; height: 30px; border-radius: 50%;
+  border: none; background: rgba(255, 255, 255, 0.85);
+  font-size: 15px; cursor: pointer;
+}
+.voice-ctrl-btn { min-width: 0; }
+@media (max-width: 400px) {
+  .voice-ctrl-btn .ctrl-label { font-size: 10px; }
+  .voice-control-bar { gap: 5px; }
+}

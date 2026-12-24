@@ -379,6 +379,9 @@
         </div>
 
         <!-- Participants List -->
+        <!-- Video Grid (ক্যামেরা চালু থাকলে দেখা যাবে) -->
+        <div id="voice-video-grid" class="voice-video-grid hidden"></div>
+
         <div class="voice-participants-header">
           <span>মিটিংয়ে যুক্ত সদস্যগণ</span>
           <span id="voice-participant-count" class="count-badge">০</span>
@@ -393,6 +396,11 @@
           <button id="voice-mic-btn" type="button" class="voice-ctrl-btn">
             <span id="voice-mic-icon" class="ctrl-icon">🎙️</span>
             <span id="voice-mic-label" class="ctrl-label">মাইক চালু</span>
+          </button>
+
+          <button id="voice-cam-btn" type="button" class="voice-ctrl-btn">
+            <span id="voice-cam-icon" class="ctrl-icon">📷</span>
+            <span id="voice-cam-label" class="ctrl-label">ক্যামেরা অফ</span>
           </button>
 
           <button id="voice-speaker-btn" type="button" class="voice-ctrl-btn active">
