@@ -1877,3 +1877,29 @@ body.install-banner-visible .login-screen {
   opacity: 0; pointer-events: none; left: -9999px; top: 0;
 }
 .voice-alert-strip { cursor: pointer; }
+/* কে কথা বলছে — নামের পাশে জ্বলে ওঠা মাইক */
+.voice-speak-ind {
+  display: none;
+  font-size: 14px;
+  margin-left: 2px;
+  animation: voiceSpeakPulse 0.8s ease-in-out infinite;
+}
+.voice-participant.speaking .voice-speak-ind { display: inline-block; }
+.voice-participant.speaking {
+  border-color: var(--leaf-green);
+  box-shadow: 0 0 0 3px rgba(76, 175, 80, 0.28);
+}
+.voice-participant.speaking .voice-p-avatar {
+  box-shadow: 0 0 0 3px var(--leaf-green);
+}
+@keyframes voiceSpeakPulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.25); opacity: 0.7; }
+}
+.voice-hand-tag { display: inline-block; animation: voiceSpeakPulse 1s ease-in-out infinite; }
+.voice-p-lower {
+  border: none; border-radius: 999px; padding: 6px 9px; margin-right: 4px;
+  font-family: inherit; font-size: 12px; font-weight: 700; cursor: pointer;
+  background: var(--balance-gold-bg); color: var(--harvest-gold-dark); white-space: nowrap;
+}
+.voice-ctrl-btn#voice-hand-btn.active { background: var(--balance-gold-bg); border-color: var(--harvest-gold); color: var(--harvest-gold-dark); }
