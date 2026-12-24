@@ -2228,6 +2228,12 @@
   }
 
   // ==================== INITIALIZATION ====================
+  // Safe binder: a missing element must never crash init (that crash was logging users out on reload)
+  function bindEvent(id, evt, fn) {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener(evt, fn);
+  }
+
   function init() {
     // Load cached data immediately
     const cached = loadJsonStorage(STORAGE.CACHE_DATA, null);
@@ -2243,25 +2249,25 @@
     document.addEventListener('keydown', unlockAudio);
 
     // Login listeners
-    document.getElementById('login-form').addEventListener('submit', (e) => {
+    bindEvent('login-form', 'submit', (e) => {
       e.preventDefault();
       handleLoginSubmit(document.getElementById('pin-input').value);
     });
 
-    document.getElementById('toggle-pin-visibility').addEventListener('click', () => {
+    bindEvent('toggle-pin-visibility', 'click', () => {
       const input = document.getElementById('pin-input');
       input.type = input.type === 'password' ? 'text' : 'password';
     });
 
     // Header actions
-    document.getElementById('sangsad-meet-btn').addEventListener('click', openMeetingModal);
-    document.getElementById('close-meeting-btn').addEventListener('click', closeMeetingModal);
-    document.getElementById('refresh-btn').addEventListener('click', () => fetchData(false));
-    document.getElementById('logout-btn').addEventListener('click', handleLogout);
+    bindEvent('sangsad-meet-btn', 'click', openMeetingModal);
+    bindEvent('close-meeting-btn', 'click', closeMeetingModal);
+    bindEvent('refresh-btn', 'click', () => fetchData(false));
+    bindEvent('logout-btn', 'click', handleLogout);
 
     // PWA Install Prompt Banner & In-App Chrome Redirect actions
-    document.getElementById('pwa-install-btn').addEventListener('click', triggerNativeInstall);
-    document.getElementById('open-in-chrome-btn').addEventListener('click', (e) => {
+    bindEvent('pwa-install-btn', 'click', triggerNativeInstall);
+    bindEvent('open-in-chrome-btn', 'click', (e) => {
       e.currentTarget.setAttribute('href', getChromeIntentUrl());
     });
     try {
@@ -2270,33 +2276,33 @@
     } catch (_) {}
 
     // Top Summary cards -> Breakdown Modal
-    document.getElementById('card-total-donation').addEventListener('click', () => openBreakdownModal(0));
-    document.getElementById('card-total-expense').addEventListener('click', () => openBreakdownModal(1));
-    document.getElementById('card-balance').addEventListener('click', () => openBreakdownModal(2));
+    bindEvent('card-total-donation', 'click', () => openBreakdownModal(0));
+    bindEvent('card-total-expense', 'click', () => openBreakdownModal(1));
+    bindEvent('card-balance', 'click', () => openBreakdownModal(2));
 
     // bKash Copy
-    document.getElementById('copy-bkash-btn').addEventListener('click', copyBkashNumber);
+    bindEvent('copy-bkash-btn', 'click', copyBkashNumber);
 
     // See More Members
-    document.getElementById('see-more-members-btn').addEventListener('click', () => {
+    bindEvent('see-more-members-btn', 'click', () => {
       state.showAllMembers = true;
       renderMembersList();
     });
 
     // Admin trigger buttons
-    document.getElementById('header-add-member-btn').addEventListener('click', () => openMemberModal(null));
-    document.getElementById('fab-add-member').addEventListener('click', () => openMemberModal(null));
-    document.getElementById('header-add-expense-btn').addEventListener('click', () => openExpenseModal(null));
-    document.getElementById('fab-add-expense').addEventListener('click', () => openExpenseModal(null));
-    document.getElementById('header-add-poll-btn').addEventListener('click', () => openPollModal(null));
+    bindEvent('header-add-member-btn', 'click', () => openMemberModal(null));
+    bindEvent('fab-add-member', 'click', () => openMemberModal(null));
+    bindEvent('header-add-expense-btn', 'click', () => openExpenseModal(null));
+    bindEvent('fab-add-expense', 'click', () => openExpenseModal(null));
+    bindEvent('header-add-poll-btn', 'click', () => openPollModal(null));
 
     // Close modal when tapping backdrop
-    document.getElementById('modal-backdrop').addEventListener('click', (e) => {
+    bindEvent('modal-backdrop', 'click', (e) => {
       if (e.target.id === 'modal-backdrop') closeModal();
     });
 
     // PWA reload button
-    document.getElementById('pwa-reload-btn').addEventListener('click', () => {
+    bindEvent('pwa-reload-btn', 'click', () => {
       if (state.swWaitingWorker) {
         state.swWaitingWorker.postMessage({ type: 'SKIP_WAITING' });
       } else {
