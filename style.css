@@ -1715,3 +1715,159 @@ body.install-banner-visible .login-screen {
 .btn-open-chrome:active {
   transform: scale(0.96);
 }
+
+/* ==================== পাটওয়ারী সংসদ — অডিও ভয়েস রুম ==================== */
+.voice-room-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  background: rgba(11, 54, 16, 0.85);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+}
+.voice-room-card {
+  width: 100%;
+  max-width: 520px;
+  max-height: 94vh;
+  background: var(--paddy-cream);
+  border: 2px solid var(--harvest-gold);
+  border-radius: 18px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+}
+.voice-room-header {
+  background: var(--village-green);
+  color: #fff;
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.voice-title-group { display: flex; align-items: center; gap: 10px; }
+.voice-mic-badge {
+  width: 36px; height: 36px; border-radius: 50%;
+  background: var(--harvest-gold);
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 18px;
+}
+.voice-room-title { font-size: 17px; font-weight: 700; color: #fff; }
+.voice-room-status { font-size: 12px; color: var(--harvest-gold-light); font-weight: 600; }
+.voice-header-close {
+  background: rgba(255, 255, 255, 0.15);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  width: 34px; height: 34px; border-radius: 50%;
+  font-size: 16px; font-weight: 700; cursor: pointer;
+  font-family: inherit;
+}
+.voice-lobby-body {
+  padding: 22px 18px 24px;
+  display: flex; flex-direction: column; align-items: center; text-align: center;
+  overflow-y: auto;
+}
+.voice-lobby-emblem {
+  width: 72px; height: 72px; border-radius: 50%;
+  background: var(--card-white);
+  border: 3px solid var(--harvest-gold);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 34px; margin-bottom: 10px;
+}
+.voice-lobby-heading { font-size: 18px; font-weight: 700; color: var(--village-green-dark); }
+.voice-lobby-subtext { font-size: 13px; color: var(--text-secondary); margin-top: 4px; }
+.voice-lobby-actions { width: 100%; display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
+.voice-action-btn { width: 100%; padding: 13px 16px; font-size: 15px; }
+.voice-join-btn {
+  background: var(--harvest-gold);
+  color: var(--village-green-dark);
+}
+.voice-active-body {
+  display: flex; flex-direction: column;
+  padding: 12px; gap: 10px;
+  min-height: 0; flex: 1; overflow: hidden;
+}
+.voice-alert-strip {
+  background: var(--balance-gold-bg);
+  border: 1px solid var(--harvest-gold);
+  color: var(--village-green-dark);
+  font-size: 13px; font-weight: 600;
+  padding: 8px 10px; border-radius: 10px;
+}
+.voice-host-controls {
+  background: var(--card-white);
+  border: 1.5px solid var(--card-border);
+  border-radius: 12px; padding: 10px;
+}
+.host-controls-label { font-size: 12px; font-weight: 700; color: var(--text-secondary); margin-bottom: 8px; }
+.host-controls-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+.btn-host-mute, .btn-host-allow {
+  flex: 1; min-width: 140px;
+  border: none; border-radius: 10px;
+  padding: 10px; font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer;
+}
+.btn-host-mute { background: var(--expense-red); color: #fff; }
+.btn-host-allow { background: var(--village-green); color: #fff; }
+.btn-host-mute:active, .btn-host-allow:active { transform: scale(0.97); }
+.voice-participants-header {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 14px; font-weight: 700; color: var(--village-green-dark);
+}
+.voice-participants-list {
+  flex: 1; min-height: 120px; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.voice-participant {
+  display: flex; align-items: center; gap: 10px;
+  background: var(--card-white);
+  border: 1.5px solid var(--card-border);
+  border-radius: 12px; padding: 8px 10px;
+}
+.voice-participant.hand-up { border-color: var(--harvest-gold); background: var(--balance-gold-bg); }
+.voice-p-avatar {
+  width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0;
+  background: var(--village-green-light); color: #fff;
+  display: flex; align-items: center; justify-content: center;
+  font-weight: 700; font-size: 16px;
+}
+.voice-p-info { flex: 1; min-width: 0; }
+.voice-p-name { font-size: 14px; font-weight: 700; color: var(--text-primary); overflow-wrap: anywhere; }
+.voice-p-state { font-size: 12px; color: var(--text-muted); }
+.voice-host-tag {
+  display: inline-block; font-size: 11px; font-weight: 700;
+  background: var(--harvest-gold); color: var(--village-green-dark);
+  padding: 1px 6px; border-radius: 999px; margin-left: 4px;
+}
+.voice-p-toggle {
+  border: none; border-radius: 999px; padding: 6px 10px;
+  font-family: inherit; font-size: 12px; font-weight: 700; cursor: pointer;
+  background: var(--expense-red-bg); color: var(--expense-red); white-space: nowrap;
+}
+.voice-p-toggle.is-locked { background: var(--donation-green-bg); color: var(--donation-green); }
+.voice-control-bar {
+  display: flex; gap: 8px; justify-content: space-between;
+  border-top: 1.5px solid var(--card-border);
+  padding-top: 10px; flex-shrink: 0;
+}
+.voice-ctrl-btn {
+  flex: 1;
+  display: flex; flex-direction: column; align-items: center; gap: 3px;
+  background: var(--card-white);
+  border: 1.5px solid var(--card-border);
+  border-radius: 12px; padding: 8px 4px;
+  font-family: inherit; cursor: pointer; color: var(--text-secondary);
+}
+.voice-ctrl-btn.active { background: var(--donation-green-bg); border-color: var(--leaf-green); color: var(--village-green-dark); }
+.voice-ctrl-btn.locked { background: var(--expense-red-bg); border-color: var(--expense-red); color: var(--expense-red); }
+.voice-ctrl-btn .ctrl-icon { font-size: 20px; }
+.voice-ctrl-btn .ctrl-label { font-size: 11px; font-weight: 700; }
+.voice-ctrl-btn.leave-btn { background: var(--expense-red); border-color: var(--expense-red); color: #fff; }
+.voice-ctrl-btn:active { transform: scale(0.96); }
+@media (max-width: 480px) {
+  .voice-room-backdrop { padding: 0; }
+  .voice-room-card { max-height: 100vh; height: 100%; border-radius: 0; }
+}

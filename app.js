@@ -1992,6 +1992,11 @@
 
   // ==================== IN-APP MEETING MODAL (পাটওয়ারী সংসদ) ====================
   function openMeetingModal() {
+    // নতুন অডিও ভয়েস রুম থাকলে সেটাই খুলবে
+    if (document.getElementById('voice-room-backdrop')) {
+      openVoiceRoom();
+      return;
+    }
     const backdrop = document.getElementById('meeting-modal-backdrop');
     const container = document.getElementById('meeting-iframe-container');
     if (!backdrop || !container) return;
@@ -2013,6 +2018,550 @@
     const container = document.getElementById('meeting-iframe-container');
     if (backdrop) backdrop.classList.add('hidden');
     if (container) container.innerHTML = '';
+  }
+
+  // ==================== পাটওয়ারী সংসদ — অডিও ভয়েস রুম (PeerJS / WebRTC) ====================
+  // একটাই শেয়ার্ড রুম: যে আগে "Create" চাপবে সে হোস্ট, বাকিরা নাম দিয়ে "Join" করবে।
+  // হোস্টের সাথে সবার ডেটা কানেকশন (কন্ট্রোল), আর সবার মধ্যে সরাসরি অডিও (mesh)।
+  const VOICE_ROOM_ID = 'patwari-lillahi-fund-sangsad-room-v1';
+  const VOICE_NAME_KEY = 'patwari_voice_name';
+  const VOICE_ICE = {
+    iceServers: [
+      { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+      // মোবাইল ডেটায় সংযোগের জন্য ফ্রি TURN (নিজের Metered/অন্য TURN থাকলে এখানে বসিয়ে দিন)
+      { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+      { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
+      { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
+    ]
+  };
+
+  const voice = {
+    peer: null,
+    isHost: false,
+    myId: '',
+    myName: '',
+    localStream: null,
+    micOn: true,          // নিজের ইচ্ছা
+    locked: false,        // হোস্ট মিউট করে রেখেছে কি না
+    handRaised: false,
+    speakerOn: true,
+    hostConn: null,       // সদস্যের কাছে: হোস্টের সাথে কানেকশন
+    conns: {},            // হোস্টের কাছে: peerId -> DataConnection
+    calls: {},            // peerId -> MediaConnection
+    roster: {},           // peerId -> { name, isHost, micOn, locked, hand }
+    joined: false,
+    alertTimer: null
+  };
+
+  function vEl(id) { return document.getElementById(id); }
+
+  function voiceSetStatus(text) {
+    const el = vEl('voice-room-status');
+    if (el) el.textContent = text;
+  }
+
+  function voiceLobbyError(msg) {
+    const el = vEl('voice-lobby-error');
+    if (!el) return;
+    if (msg) {
+      el.textContent = msg;
+      el.classList.remove('hidden');
+    } else {
+      el.textContent = '';
+      el.classList.add('hidden');
+    }
+  }
+
+  function voiceSetLobbyBusy(busy) {
+    ['voice-create-btn', 'voice-join-btn'].forEach((id) => {
+      const b = vEl(id);
+      if (b) b.disabled = !!busy;
+    });
+  }
+
+  function voiceAlert(msg, sticky) {
+    const strip = vEl('voice-alert-strip');
+    if (!strip) return;
+    strip.textContent = msg;
+    strip.classList.remove('hidden');
+    clearTimeout(voice.alertTimer);
+    if (!sticky) {
+      voice.alertTimer = setTimeout(() => strip.classList.add('hidden'), 5000);
+    }
+  }
+
+  function openVoiceRoom() {
+    const backdrop = vEl('voice-room-backdrop');
+    if (!backdrop) return;
+    const nameInput = vEl('voice-user-name');
+    if (nameInput && !nameInput.value) {
+      nameInput.value = localStorage.getItem(VOICE_NAME_KEY) || '';
+    }
+    if (!voice.joined) {
+      voiceLobbyError('');
+      voiceSetStatus('অডিও ভয়েস রুম');
+      vEl('voice-lobby-view') && vEl('voice-lobby-view').classList.remove('hidden');
+      vEl('voice-active-view') && vEl('voice-active-view').classList.add('hidden');
+    }
+    backdrop.classList.remove('hidden');
+  }
+
+  function closeVoiceRoomPanel() {
+    // মিটিং চলাকালীন ✕ চাপলে শুধু প্যানেল লুকাবে, কল চলতে থাকবে
+    const backdrop = vEl('voice-room-backdrop');
+    if (backdrop) backdrop.classList.add('hidden');
+    if (voice.joined) showToast('মিটিং চলছে — আবার "পাটওয়ারী সংসদ" বাটনে চাপলে ফিরে আসবেন');
+  }
+
+  async function voiceGetMic() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error('nomedia');
+    }
+    return navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      video: false
+    });
+  }
+
+  function voiceReadName() {
+    const input = vEl('voice-user-name');
+    const name = String((input && input.value) || '').trim();
+    if (!name) {
+      voiceLobbyError('অনুগ্রহ করে আপনার নাম লিখুন');
+      if (input) input.focus();
+      return '';
+    }
+    localStorage.setItem(VOICE_NAME_KEY, name);
+    return name.slice(0, 40);
+  }
+
+  function voiceApplyMicTrack() {
+    if (!voice.localStream) return;
+    const enabled = voice.micOn && !voice.locked;
+    voice.localStream.getAudioTracks().forEach((t) => { t.enabled = enabled; });
+  }
+
+  async function voiceStart(asHost) {
+    if (typeof window.Peer !== 'function') {
+      voiceLobbyError('ভয়েস সার্ভিস লোড হয়নি। ইন্টারনেট চেক করে পেজ রিফ্রেশ করুন।');
+      return;
+    }
+    const name = voiceReadName();
+    if (!name) return;
+    voiceLobbyError('');
+    voiceSetLobbyBusy(true);
+    voiceSetStatus(asHost ? 'মিটিং তৈরি হচ্ছে...' : 'মিটিংয়ে যুক্ত হচ্ছে...');
+
+    try {
+      voice.localStream = await voiceGetMic();
+    } catch (_) {
+      voiceSetLobbyBusy(false);
+      voiceSetStatus('অডিও ভয়েস রুম');
+      voiceLobbyError('মাইক্রোফোনের অনুমতি দরকার। ব্রাউজারের সেটিংস থেকে মাইক Allow করুন।');
+      return;
+    }
+
+    voice.isHost = !!asHost;
+    voice.myName = name;
+    voice.micOn = true;
+    voice.locked = false;
+    voice.handRaised = false;
+    voice.roster = {};
+    voice.conns = {};
+    voice.calls = {};
+
+    const peer = asHost
+      ? new window.Peer(VOICE_ROOM_ID, { config: VOICE_ICE, debug: 0 })
+      : new window.Peer({ config: VOICE_ICE, debug: 0 });
+    voice.peer = peer;
+
+    peer.on('open', (id) => {
+      voice.myId = id;
+      if (voice.isHost) {
+        voice.roster[id] = { name: voice.myName, isHost: true, micOn: true, locked: false, hand: false };
+        voiceEnterRoom();
+        voiceRenderRoster();
+      } else {
+        const conn = peer.connect(VOICE_ROOM_ID, { reliable: true, metadata: { name: voice.myName } });
+        voice.hostConn = conn;
+        let opened = false;
+        conn.on('open', () => {
+          opened = true;
+          conn.send({ type: 'hello', name: voice.myName, micOn: voice.micOn });
+        });
+        conn.on('data', voiceOnMemberData);
+        conn.on('close', () => {
+          if (voice.joined) {
+            showToast('হোস্ট মিটিং শেষ করেছেন');
+            voiceLeave(true);
+          }
+        });
+        setTimeout(() => {
+          if (!opened && !voice.joined && voice.peer === peer) {
+            voiceFail('এখন কোনো মিটিং চলছে না। নতুন মিটিং শুরু করতে "Create Meeting" চাপুন।');
+          }
+        }, 12000);
+      }
+    });
+
+    peer.on('connection', (conn) => {
+      if (!voice.isHost) { conn.close(); return; }
+      voiceHostHandleConn(conn);
+    });
+
+    peer.on('call', (call) => {
+      call.answer(voice.localStream);
+      voiceWireCall(call);
+    });
+
+    peer.on('disconnected', () => {
+      // সিগন্যালিং সার্ভারের সাথে সংযোগ কেটে গেলে আবার চেষ্টা করি (চলমান অডিও চলতেই থাকে)
+      try { if (!peer.destroyed) peer.reconnect(); } catch (_) {}
+    });
+
+    peer.on('error', (err) => {
+      const type = err && err.type;
+      if (type === 'unavailable-id') {
+        voiceFail('একটি মিটিং ইতিমধ্যে চলছে। "Join Meeting" চেপে যুক্ত হোন।');
+      } else if (type === 'peer-unavailable') {
+        if (!voice.joined) {
+          voiceFail('এখন কোনো মিটিং চলছে না। নতুন মিটিং শুরু করতে "Create Meeting" চাপুন।');
+        }
+      } else if (type === 'network' || type === 'server-error' || type === 'socket-error') {
+        if (!voice.joined) voiceFail('সার্ভারে সংযোগ করা যাচ্ছে না। ইন্টারনেট চেক করে আবার চেষ্টা করুন।');
+      } else if (!voice.joined) {
+        voiceFail('সংযোগে সমস্যা হয়েছে। আবার চেষ্টা করুন।');
+      }
+    });
+  }
+
+  function voiceFail(msg) {
+    voiceCleanup();
+    voiceSetLobbyBusy(false);
+    voiceSetStatus('অডিও ভয়েস রুম');
+    vEl('voice-lobby-view') && vEl('voice-lobby-view').classList.remove('hidden');
+    vEl('voice-active-view') && vEl('voice-active-view').classList.add('hidden');
+    voiceLobbyError(msg);
+  }
+
+  function voiceEnterRoom() {
+    voice.joined = true;
+    voiceSetLobbyBusy(false);
+    vEl('voice-lobby-view') && vEl('voice-lobby-view').classList.add('hidden');
+    vEl('voice-active-view') && vEl('voice-active-view').classList.remove('hidden');
+    const hostBar = vEl('voice-host-controls');
+    if (hostBar) hostBar.classList.toggle('hidden', !voice.isHost);
+    voiceSetStatus(voice.isHost ? '👑 আপনি হোস্ট — লাইভ' : '🟢 লাইভ মিটিং');
+    voiceApplyMicTrack();
+    voiceUpdateControls();
+  }
+
+  // ---------- হোস্টের দিক ----------
+  function voiceHostHandleConn(conn) {
+    conn.on('open', () => {
+      voice.conns[conn.peer] = conn;
+    });
+    conn.on('data', (msg) => voiceOnHostData(conn, msg));
+    conn.on('close', () => voiceHostRemove(conn.peer));
+    conn.on('error', () => voiceHostRemove(conn.peer));
+  }
+
+  function voiceHostRemove(peerId) {
+    if (!voice.roster[peerId] && !voice.conns[peerId]) return;
+    const name = voice.roster[peerId] ? voice.roster[peerId].name : '';
+    delete voice.conns[peerId];
+    delete voice.roster[peerId];
+    voiceDropCall(peerId);
+    if (name) voiceAlert(`${name} মিটিং থেকে বের হয়েছেন`);
+    voiceBroadcastRoster();
+  }
+
+  function voiceOnHostData(conn, msg) {
+    if (!msg || typeof msg !== 'object') return;
+    const id = conn.peer;
+    if (msg.type === 'hello') {
+      voice.conns[id] = conn;
+      // সবাই মিউট থাকলে নতুন সদস্যও মিউট অবস্থায় ঢুকবে
+      const lockNew = voice.allLocked === true;
+      voice.roster[id] = {
+        name: String(msg.name || 'সদস্য').slice(0, 40),
+        isHost: false,
+        micOn: !!msg.micOn,
+        locked: lockNew,
+        hand: false
+      };
+      conn.send({ type: 'welcome', locked: lockNew });
+      voiceAlert(`${voice.roster[id].name} মিটিংয়ে যুক্ত হয়েছেন`);
+      voiceBroadcastRoster();
+    } else if (msg.type === 'state' && voice.roster[id]) {
+      voice.roster[id].micOn = !!msg.micOn;
+      voiceBroadcastRoster();
+    } else if (msg.type === 'hand' && voice.roster[id]) {
+      voice.roster[id].hand = !!msg.raised;
+      if (msg.raised) voiceAlert(`✋ ${voice.roster[id].name} কথা বলার অনুমতি চাইছেন`, true);
+      voiceBroadcastRoster();
+    }
+  }
+
+  function voiceBroadcastRoster() {
+    if (!voice.isHost) return;
+    if (voice.roster[voice.myId]) {
+      voice.roster[voice.myId].micOn = voice.micOn;
+    }
+    const payload = { type: 'roster', roster: voice.roster, hostId: voice.myId };
+    Object.values(voice.conns).forEach((c) => {
+      try { if (c.open) c.send(payload); } catch (_) {}
+    });
+    voiceRenderRoster();
+  }
+
+  function voiceHostSetLock(peerId, locked) {
+    const p = voice.roster[peerId];
+    if (!p || p.isHost) return;
+    p.locked = locked;
+    if (!locked) p.hand = false;
+    const c = voice.conns[peerId];
+    try { if (c && c.open) c.send({ type: 'lock', locked }); } catch (_) {}
+  }
+
+  function voiceHostMuteAll() {
+    voice.allLocked = true;
+    Object.keys(voice.roster).forEach((id) => voiceHostSetLock(id, true));
+    voiceBroadcastRoster();
+    voiceAlert('🔇 সবার মাইক্রোফোন মিউট করা হয়েছে');
+  }
+
+  function voiceHostAllowAll() {
+    voice.allLocked = false;
+    Object.keys(voice.roster).forEach((id) => voiceHostSetLock(id, false));
+    voiceBroadcastRoster();
+    voiceAlert('🎙️ সবাই এখন কথা বলতে পারবেন');
+  }
+
+  function voiceHostToggleOne(peerId) {
+    const p = voice.roster[peerId];
+    if (!p) return;
+    voiceHostSetLock(peerId, !p.locked);
+    voiceBroadcastRoster();
+  }
+
+  // ---------- সদস্যের দিক ----------
+  function voiceOnMemberData(msg) {
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'welcome') {
+      voice.locked = !!msg.locked;
+      voiceEnterRoom();
+    } else if (msg.type === 'roster') {
+      voice.roster = msg.roster || {};
+      voiceSyncCalls();
+      voiceRenderRoster();
+    } else if (msg.type === 'lock') {
+      voice.locked = !!msg.locked;
+      if (!voice.locked) voice.handRaised = false;
+      voiceApplyMicTrack();
+      voiceUpdateControls();
+      voiceAlert(voice.locked ? '🔇 হোস্ট আপনার মাইক মিউট করেছেন' : '🎙️ হোস্ট আপনাকে কথা বলার অনুমতি দিয়েছেন');
+    } else if (msg.type === 'end') {
+      showToast('হোস্ট মিটিং শেষ করেছেন');
+      voiceLeave(true);
+    }
+  }
+
+  function voiceSendToHost(msg) {
+    try { if (voice.hostConn && voice.hostConn.open) voice.hostConn.send(msg); } catch (_) {}
+  }
+
+  // নতুন সদস্য রোস্টারে থাকা সবাইকে কল করবে; যারা চলে গেছে তাদের কল বন্ধ হবে
+  function voiceSyncCalls() {
+    const ids = Object.keys(voice.roster);
+    ids.forEach((id) => {
+      if (id === voice.myId || voice.calls[id]) return;
+      // দুই দিক থেকে একসাথে কল এড়াতে: যার আইডি বড় সে কল করবে, হোস্টকে সবাই কল করবে
+      const target = voice.roster[id];
+      if (target.isHost || voice.myId > id) {
+        try {
+          const call = voice.peer.call(id, voice.localStream);
+          if (call) voiceWireCall(call);
+        } catch (_) {}
+      }
+    });
+    Object.keys(voice.calls).forEach((id) => {
+      if (!voice.roster[id]) voiceDropCall(id);
+    });
+  }
+
+  function voiceWireCall(call) {
+    const id = call.peer;
+    if (voice.calls[id] && voice.calls[id] !== call) {
+      try { voice.calls[id].close(); } catch (_) {}
+    }
+    voice.calls[id] = call;
+    call.on('stream', (remote) => {
+      const pool = vEl('voice-audio-pool');
+      if (!pool) return;
+      let audio = document.getElementById('voice-audio-' + id);
+      if (!audio) {
+        audio = document.createElement('audio');
+        audio.id = 'voice-audio-' + id;
+        audio.autoplay = true;
+        audio.setAttribute('playsinline', 'true');
+        pool.appendChild(audio);
+      }
+      audio.srcObject = remote;
+      audio.muted = !voice.speakerOn;
+      const p = audio.play();
+      if (p && p.catch) p.catch(() => {});
+    });
+    call.on('close', () => voiceDropCall(id));
+    call.on('error', () => voiceDropCall(id));
+  }
+
+  function voiceDropCall(id) {
+    const call = voice.calls[id];
+    delete voice.calls[id];
+    if (call) { try { call.close(); } catch (_) {} }
+    const audio = document.getElementById('voice-audio-' + id);
+    if (audio) { audio.srcObject = null; audio.remove(); }
+  }
+
+  // ---------- কন্ট্রোল বাটন ----------
+  function voiceToggleMic() {
+    if (voice.locked) {
+      voiceAlert('হোস্ট মাইক মিউট করে রেখেছেন — কথা বলতে ✋ হ্যান্ড রেইজ চাপুন');
+      return;
+    }
+    voice.micOn = !voice.micOn;
+    voiceApplyMicTrack();
+    voiceUpdateControls();
+    if (voice.isHost) voiceBroadcastRoster();
+    else voiceSendToHost({ type: 'state', micOn: voice.micOn });
+  }
+
+  function voiceToggleSpeaker() {
+    voice.speakerOn = !voice.speakerOn;
+    document.querySelectorAll('#voice-audio-pool audio').forEach((a) => { a.muted = !voice.speakerOn; });
+    voiceUpdateControls();
+  }
+
+  function voiceToggleHand() {
+    if (voice.isHost) return;
+    voice.handRaised = !voice.handRaised;
+    voiceSendToHost({ type: 'hand', raised: voice.handRaised });
+    voiceUpdateControls();
+    if (voice.handRaised) voiceAlert('✋ হোস্টের কাছে অনুমতি চাওয়া হয়েছে');
+  }
+
+  function voiceUpdateControls() {
+    const micOn = voice.micOn && !voice.locked;
+    const micBtn = vEl('voice-mic-btn');
+    if (micBtn) {
+      micBtn.classList.toggle('active', micOn);
+      micBtn.classList.toggle('locked', voice.locked);
+    }
+    if (vEl('voice-mic-icon')) vEl('voice-mic-icon').textContent = voice.locked ? '🔒' : (micOn ? '🎙️' : '🔇');
+    if (vEl('voice-mic-label')) {
+      vEl('voice-mic-label').textContent = voice.locked ? 'হোস্ট মিউট' : (micOn ? 'মাইক চালু' : 'মাইক বন্ধ');
+    }
+    const spBtn = vEl('voice-speaker-btn');
+    if (spBtn) spBtn.classList.toggle('active', voice.speakerOn);
+    if (vEl('voice-speaker-icon')) vEl('voice-speaker-icon').textContent = voice.speakerOn ? '🔊' : '🔈';
+    if (vEl('voice-speaker-label')) vEl('voice-speaker-label').textContent = voice.speakerOn ? 'স্পিকার অন' : 'স্পিকার অফ';
+    const handBtn = vEl('voice-hand-btn');
+    if (handBtn) {
+      handBtn.classList.toggle('hidden', voice.isHost || !voice.locked);
+      handBtn.classList.toggle('active', voice.handRaised);
+    }
+    if (vEl('voice-hand-label')) vEl('voice-hand-label').textContent = voice.handRaised ? 'হাত নামান' : 'হ্যান্ড রেইজ';
+    if (vEl('voice-leave-label')) vEl('voice-leave-label').textContent = voice.isHost ? 'End Meeting' : 'Leave Meeting';
+  }
+
+  function voiceEscape(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function voiceRenderRoster() {
+    const list = vEl('voice-participants-list');
+    const countEl = vEl('voice-participant-count');
+    const entries = Object.entries(voice.roster).sort((a, b) => (b[1].isHost ? 1 : 0) - (a[1].isHost ? 1 : 0));
+    if (countEl) {
+      countEl.textContent = toBengaliNumber(entries.length);
+    }
+    if (!list) return;
+    list.innerHTML = entries.map(([id, p]) => {
+      const speaking = p.micOn && !p.locked;
+      const me = id === voice.myId ? ' (আপনি)' : '';
+      const hostCtrl = voice.isHost && !p.isHost
+        ? `<button type="button" class="voice-p-toggle ${p.locked ? 'is-locked' : ''}" data-peer="${voiceEscape(id)}">${p.locked ? '🎙️ আনমিউট' : '🔇 মিউট'}</button>`
+        : '';
+      return `
+        <div class="voice-participant ${p.hand ? 'hand-up' : ''}">
+          <div class="voice-p-avatar">${voiceEscape((p.name || '?').trim().charAt(0))}</div>
+          <div class="voice-p-info">
+            <div class="voice-p-name">${voiceEscape(p.name)}${me} ${p.isHost ? '<span class="voice-host-tag">👑 হোস্ট</span>' : ''}</div>
+            <div class="voice-p-state">${p.hand ? '✋ অনুমতি চাইছেন · ' : ''}${p.locked ? '🔒 হোস্ট মিউট' : (speaking ? '🎙️ মাইক চালু' : '🔇 মাইক বন্ধ')}</div>
+          </div>
+          ${hostCtrl}
+        </div>`;
+    }).join('');
+    if (voice.isHost) {
+      list.querySelectorAll('.voice-p-toggle').forEach((btn) => {
+        btn.addEventListener('click', () => voiceHostToggleOne(btn.getAttribute('data-peer')));
+      });
+    }
+  }
+
+  function voiceCleanup() {
+    Object.keys(voice.calls).forEach(voiceDropCall);
+    Object.values(voice.conns).forEach((c) => { try { c.close(); } catch (_) {} });
+    try { if (voice.hostConn) voice.hostConn.close(); } catch (_) {}
+    if (voice.localStream) {
+      voice.localStream.getTracks().forEach((t) => t.stop());
+    }
+    try { if (voice.peer && !voice.peer.destroyed) voice.peer.destroy(); } catch (_) {}
+    const pool = vEl('voice-audio-pool');
+    if (pool) pool.innerHTML = '';
+    voice.peer = null;
+    voice.hostConn = null;
+    voice.conns = {};
+    voice.calls = {};
+    voice.roster = {};
+    voice.localStream = null;
+    voice.joined = false;
+    voice.isHost = false;
+    voice.locked = false;
+    voice.allLocked = false;
+    voice.handRaised = false;
+  }
+
+  function voiceLeave(silent) {
+    if (voice.isHost) {
+      Object.values(voice.conns).forEach((c) => { try { if (c.open) c.send({ type: 'end' }); } catch (_) {} });
+    }
+    // 'end' মেসেজ পৌঁছানোর জন্য সামান্য অপেক্ষা
+    setTimeout(() => {
+      voiceCleanup();
+      voiceRenderRoster();
+      voiceSetStatus('অডিও ভয়েস রুম');
+      const strip = vEl('voice-alert-strip');
+      if (strip) strip.classList.add('hidden');
+      vEl('voice-lobby-view') && vEl('voice-lobby-view').classList.remove('hidden');
+      vEl('voice-active-view') && vEl('voice-active-view').classList.add('hidden');
+      voiceSetLobbyBusy(false);
+      if (!silent) showToast('আপনি মিটিং থেকে বের হয়েছেন');
+    }, voice.isHost ? 300 : 0);
+  }
+
+  function initVoiceRoom() {
+    bindEvent('voice-close-lobby-btn', 'click', closeVoiceRoomPanel);
+    bindEvent('voice-create-btn', 'click', () => voiceStart(true));
+    bindEvent('voice-join-btn', 'click', () => voiceStart(false));
+    bindEvent('voice-mic-btn', 'click', voiceToggleMic);
+    bindEvent('voice-speaker-btn', 'click', voiceToggleSpeaker);
+    bindEvent('voice-hand-btn', 'click', voiceToggleHand);
+    bindEvent('voice-leave-btn', 'click', () => voiceLeave(false));
+    bindEvent('host-mute-all-btn', 'click', voiceHostMuteAll);
+    bindEvent('host-allow-all-btn', 'click', voiceHostAllowAll);
+    window.addEventListener('pagehide', () => { if (voice.joined) voiceLeave(true); });
   }
 
   // ==================== PWA INSTALL PROMPT & SERVICE WORKER ====================
@@ -2316,6 +2865,8 @@
         fetchData(true);
       }
     });
+
+    try { initVoiceRoom(); } catch (_) {}
 
     registerServiceWorker();
     evaluateInstallBanner();
