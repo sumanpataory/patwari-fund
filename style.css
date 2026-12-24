@@ -1946,3 +1946,50 @@ body.install-banner-visible .login-screen {
   .voice-ctrl-btn .ctrl-label { font-size: 10px; }
   .voice-control-bar { gap: 5px; }
 }
+
+/* ==================== হোস্ট মুকুট ও লাইভ সিগনাল ==================== */
+.voice-crown {
+  display: inline-flex; align-items: center; gap: 3px;
+  font-size: 13px; line-height: 1;
+  margin-left: 4px; padding: 2px 6px;
+  border-radius: 999px; border: 1px solid transparent;
+  background: transparent; font-family: inherit; font-weight: 700;
+  opacity: 0.35; filter: grayscale(1);
+  vertical-align: middle;
+}
+.voice-crown.mine { cursor: pointer; opacity: 0.55; }
+.voice-crown.claimable {
+  opacity: 1; filter: none;
+  border-color: var(--harvest-gold); background: var(--balance-gold-bg);
+  animation: voiceSpeakPulse 1.4s ease-in-out infinite;
+}
+.voice-crown.is-host {
+  opacity: 1; filter: none;
+  background: var(--harvest-gold); color: var(--village-green-dark);
+  font-size: 11px;
+}
+.voice-participant.is-controller { border-color: var(--harvest-gold); }
+
+/* হেডারের "পাটওয়ারী সংসদ" — মিটিং চলাকালীন লাফাবে ও লাল LIVE বিন্দু জ্বলবে */
+.sangsad-meet-btn { position: relative; }
+.sangsad-meet-btn.is-live {
+  animation: sangsadLiveBounce 1.6s ease-in-out infinite;
+  box-shadow: 0 0 0 0 rgba(249, 168, 37, 0.7);
+}
+.sangsad-meet-btn.is-live::after {
+  content: 'LIVE';
+  position: absolute; top: -7px; right: -6px;
+  background: var(--expense-red); color: #fff;
+  font-size: 8px; font-weight: 800; letter-spacing: 0.5px;
+  padding: 1px 4px; border-radius: 6px;
+  border: 1.5px solid #fff;
+  animation: sangsadLiveBlink 1s steps(2, start) infinite;
+}
+@keyframes sangsadLiveBounce {
+  0%, 100% { transform: translateY(0) scale(1); box-shadow: 0 0 0 0 rgba(249, 168, 37, 0.6); }
+  30% { transform: translateY(-3px) scale(1.05); }
+  60% { transform: translateY(0) scale(1); box-shadow: 0 0 0 8px rgba(249, 168, 37, 0); }
+}
+@keyframes sangsadLiveBlink {
+  to { visibility: hidden; }
+}

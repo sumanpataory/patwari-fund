@@ -2064,8 +2064,10 @@
     camTrack: null,
     camOn: false,
     camFacing: 'user',
-    remoteStreams: {}
+    remoteStreams: {},
+    controllerId: null     // মাইক কন্ট্রোলের হোস্ট (একজনই), রুম-সমন্বয়কারী (isHost) থেকে আলাদা
   };
+  function voiceIsController() { return !!voice.myId && voice.controllerId === voice.myId; }
   const VOICE_OWNER_KEY = 'patwari_voice_owner_secret';
 
   async function voiceHash(text) {
@@ -2246,11 +2248,35 @@
 
   function voiceSetRoomLive(live) {
     const createBtn = vEl('voice-create-btn');
-    if (createBtn) createBtn.classList.toggle('hidden', live === true);
+    if (createBtn) createBtn.classList.add('hidden');
+    const isLive = voice.joined ? true : live;
+    // হেডারের "পাটওয়ারী সংসদ" বাটন মিটিং চলাকালীন লাফাবে/জ্বলবে
+    const headBtn = vEl('sangsad-meet-btn');
+    if (headBtn && isLive !== null && isLive !== undefined) {
+      headBtn.classList.toggle('is-live', isLive === true);
+      headBtn.title = isLive === true ? 'পাটওয়ারী সংসদে মিটিং চলছে — যুক্ত হতে চাপুন' : 'পাটওয়ারী সংসদ অডিও মিটিংয়ে যোগ দিন';
+    }
     if (!voice.joined) {
       if (live === true) voiceSetStatus('🟢 একটি মিটিং চলছে — Join Meeting চাপুন');
       else if (live === false) voiceSetStatus('অডিও ভয়েস রুম');
     }
+  }
+
+  // অ্যাপ খোলা থাকলে পেছনে মাঝে মাঝে দেখা হবে মিটিং চলছে কি না
+  let voiceBgProbeTimer = null;
+  function voiceStartBackgroundProbe() {
+    if (voiceBgProbeTimer) return;
+    const tick = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (!state.isLoggedIn) return;
+      if (voice.joined) { voiceSetRoomLive(true); return; }
+      voiceProbeRoom();
+    };
+    setTimeout(tick, 2500);
+    voiceBgProbeTimer = setInterval(tick, 20000);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') setTimeout(tick, 800);
+    });
   }
 
   function voiceProbeRoom() {
@@ -2616,8 +2642,7 @@
     peer.on('open', (id) => {
       voice.myId = id;
       voiceAttachMeter(id, voice.localStream);
-      if (asHost) voiceCreateAsHost();
-      else voiceFirstJoin();
+      voiceJoinOrCreate(0);
     });
 
     // সদস্যদের ডেটা-কানেকশন রুম-আইডিতে (anchor) আসে, এখানে নয়
@@ -2649,30 +2674,36 @@
   }
 
   // ---------- নতুন মিটিং তৈরি (মূল হোস্ট) ----------
-  async function voiceCreateAsHost() {
-    const secret = voiceNewSecret();
-    voice.ownerHash = await voiceHash(secret);
+  // Join চাপলে: মিটিং না থাকলে নিজে থেকেই রুম খুলবে, থাকলে সেখানে যুক্ত হবে
+  function voiceJoinOrCreate(attempt) {
+    if (!voice.peer || voice.joined) return;
     voice.seqCounter = 0;
+    voice.controllerId = null;
     const a = new window.Peer(VOICE_ROOM_ID, { config: VOICE_ICE, debug: 0 });
+    let settled = false;
     a.on('open', () => {
-      try { localStorage.setItem(VOICE_OWNER_KEY, secret); } catch (_) {}
+      if (settled) return;
+      settled = true;
       voice.anchor = a;
       voice.isHost = true;
-      voice.isOwnerHost = true;
+      voice.isOwnerHost = false;
       voice.roster = {};
-      voice.roster[voice.myId] = { name: voice.myName, isHost: true, micOn: voice.micOn, locked: false, hand: false, seq: 0 };
+      voice.roster[voice.myId] = { name: voice.myName, isHost: true, micOn: voice.micOn, locked: false, hand: false, camOn: false, seq: 0 };
       voiceEnterRoom();
       voiceRenderRoster();
+      voiceAlert('👑 হোস্ট হতে নিজের নামের পাশে 👑 চাপুন');
     });
     voiceWireAnchor(a);
     a.on('error', (err) => {
-      if (voice.anchor === a) return;
+      if (settled) return;
+      settled = true;
       try { a.destroy(); } catch (_) {}
       if (err && err.type === 'unavailable-id') {
-        voiceFail('একটি মিটিং ইতিমধ্যে চলছে। "Join Meeting" চেপে যুক্ত হোন।');
-        voiceSetRoomLive(true);
+        voiceFirstJoin(attempt);   // মিটিং চলছে — যুক্ত হই
+      } else if (attempt < 2) {
+        setTimeout(() => voiceJoinOrCreate(attempt + 1), 1500);
       } else {
-        voiceFail('মিটিং তৈরি করা যায়নি। আবার চেষ্টা করুন।');
+        voiceFail('সার্ভারে সংযোগ করা যাচ্ছে না। ইন্টারনেট চেক করে আবার চেষ্টা করুন।');
       }
     });
   }
@@ -2693,8 +2724,7 @@
 
   // ---------- প্রথমবার যুক্ত হওয়া ----------
   function voiceHelloPayload(rejoin) {
-    let ownerSecret = '';
-    try { ownerSecret = localStorage.getItem(VOICE_OWNER_KEY) || ''; } catch (_) {}
+    const ownerSecret = '';
     const mine = voice.roster[voice.myId];
     return {
       type: 'hello',
@@ -2707,7 +2737,8 @@
     };
   }
 
-  function voiceFirstJoin() {
+  function voiceFirstJoin(attempt) {
+    attempt = attempt || 0;
     const peer = voice.peer;
     const conn = peer.connect(VOICE_ROOM_ID, { reliable: true, metadata: { name: voice.myName } });
     let opened = false;
@@ -2719,10 +2750,11 @@
     setTimeout(() => {
       if (!opened && !voice.joined && voice.peer === peer) {
         try { conn.close(); } catch (_) {}
-        voiceFail('এখন কোনো মিটিং চলছে না। নতুন মিটিং শুরু করতে "Create Meeting" চাপুন।');
-        voiceSetRoomLive(false);
+        // আগের রুম এখনো বন্ধ হচ্ছে — আবার চেষ্টা
+        if (attempt < 3) voiceJoinOrCreate(attempt + 1);
+        else voiceFail('মিটিংয়ে যুক্ত হওয়া যায়নি। একটু পরে আবার Join চাপুন।');
       }
-    }, 12000);
+    }, 10000);
   }
 
   function voiceWireHostConn(conn) {
@@ -2824,6 +2856,11 @@
   function voiceBecomeActingHost(a, opts) {
     opts = opts || {};
     const mine = voice.roster[voice.myId] || {};
+    const oldCoord = Object.keys(voice.roster).find((id) => voice.roster[id].isHost && id !== voice.myId);
+    if (voice.controllerId && voice.controllerId === oldCoord) voice.controllerId = null;
+    // আগের হোস্ট (যদি থাকেন) আবার যুক্ত হলে হোস্টই থাকবেন
+    voice.pendingController = voice.controllerId && voice.controllerId !== voice.myId ? voice.controllerId : null;
+    if (voice.pendingController) voice.controllerId = null;
     voice.anchor = a;
     voice.isHost = true;
     voice.isOwnerHost = !!opts.owner;
@@ -2836,12 +2873,12 @@
     voice.roster = {};
     voice.roster[voice.myId] = {
       name: voice.myName, isHost: true, micOn: voice.micOn, locked: false, hand: false,
-      seq: typeof mine.seq === 'number' ? mine.seq : 0
+      camOn: voice.camOn, seq: typeof mine.seq === 'number' ? mine.seq : 0
     };
     voiceApplyMicTrack();
     voiceEnterRoom();
-    voiceRenderRoster();
-    voiceAlert(opts.owner ? '👑 আপনি আবার হোস্টের জায়গায় ফিরেছেন' : '👑 আপনি এখন এই মিটিংয়ের হোস্ট');
+    voiceBroadcastRoster();
+    if (!voice.controllerId) voiceAlert('মিটিং চলছে — হোস্ট নেই, যে কেউ নিজের নামের পাশে 👑 চেপে হোস্ট হতে পারবেন');
   }
 
   // মূল হোস্ট ফিরে এলে হোস্টের দায়িত্ব তাঁকে ফিরিয়ে দেওয়া
@@ -2891,9 +2928,7 @@
     voiceSetLobbyBusy(false);
     vEl('voice-lobby-view') && vEl('voice-lobby-view').classList.add('hidden');
     vEl('voice-active-view') && vEl('voice-active-view').classList.remove('hidden');
-    const hostBar = vEl('voice-host-controls');
-    if (hostBar) hostBar.classList.toggle('hidden', !voice.isHost);
-    voiceSetStatus(voice.isHost ? '👑 আপনি হোস্ট — লাইভ' : '🟢 লাইভ মিটিং');
+    voiceSetRoomLive(true);
     voiceApplyMicTrack();
     voiceUpdateControls();
   }
@@ -2914,6 +2949,12 @@
     const name = voice.roster[peerId] ? voice.roster[peerId].name : '';
     delete voice.conns[peerId];
     delete voice.roster[peerId];
+    if (voice.controllerId === peerId) {
+      voice.controllerId = null;
+      if (name) voiceAlert(`${name} (হোস্ট) বের হয়েছেন — যে কেউ 👑 চেপে হোস্ট হতে পারবেন`);
+      voiceBroadcastRoster();
+      return;
+    }
     if (name) voiceAlert(`${name} মিটিং থেকে বের হয়েছেন`);
     voiceBroadcastRoster();
   }
@@ -2937,33 +2978,87 @@
         camOn: !!msg.camOn,
         seq
       };
-      conn.send({ type: 'welcome', locked: lockNew });
+      if (voice.pendingController === id && !voice.controllerId) {
+        voice.controllerId = id;
+        voice.pendingController = null;
+        voice.roster[id].locked = false;
+      }
+      conn.send({ type: 'welcome', locked: voice.roster[id].locked });
       if (!msg.rejoin) voiceAlert(`${voice.roster[id].name} মিটিংয়ে যুক্ত হয়েছেন`);
       voiceBroadcastRoster();
-      // মূল হোস্ট আবার যুক্ত হলে তাঁকে হোস্টের জায়গা ফিরিয়ে দেওয়া
-      if (!voice.isOwnerHost && msg.ownerSecret && voice.ownerHash) {
-        voiceHash(msg.ownerSecret).then((h) => {
-          if (h === voice.ownerHash && voice.isHost && voice.conns[id]) voiceHandOverToOwner(id);
-        });
-      }
+
     } else if (msg.type === 'state' && voice.roster[id]) {
       voice.roster[id].micOn = !!msg.micOn;
       if (typeof msg.camOn === 'boolean') voice.roster[id].camOn = msg.camOn;
       voiceBroadcastRoster();
     } else if (msg.type === 'hand' && voice.roster[id]) {
       voice.roster[id].hand = !!msg.raised;
-      if (msg.raised) voiceAlert(`✋ ${voice.roster[id].name} কথা বলার অনুমতি চাইছেন`, true);
       voiceBroadcastRoster();
+    } else if (msg.type === 'ctl') {
+      voiceExecCtl(id, msg.action, msg.target);
     }
   }
 
+  // হোস্টের নির্দেশ (সমন্বয়কারী যাচাই করে কার্যকর করে) — হোস্ট একজনই
+  function voiceExecCtl(from, action, target) {
+    if (!voice.isHost) return;
+    if (action === 'claim') {
+      if (!voice.controllerId || !voice.roster[voice.controllerId]) {
+        voice.controllerId = from;
+        if (voice.roster[from]) { voice.roster[from].hand = false; voiceHostSetLock(from, false); }
+      }
+      voiceBroadcastRoster();
+      return;
+    }
+    if (voice.controllerId !== from) return;   // শুধু হোস্টই কন্ট্রোল করতে পারবেন
+    if (action === 'release') voice.controllerId = null;
+    else if (action === 'muteAll') voiceHostMuteAll();
+    else if (action === 'allowAll') voiceHostAllowAll();
+    else if (action === 'toggle' && target) voiceHostToggleOne(target);
+    else if (action === 'lowerHand' && target) voiceHostLowerHand(target);
+    voiceBroadcastRoster();
+  }
+
+  function voiceCheckHandAlerts(oldR, newR, controller) {
+    if (!voice.myId || controller !== voice.myId) return;
+    Object.entries(newR).forEach(([id, p]) => {
+      if (id !== voice.myId && p.hand && !(oldR[id] && oldR[id].hand)) {
+        voiceAlert(`✋ ${p.name} কথা বলতে চাইছেন`, true);
+      }
+    });
+  }
+
+  function voiceCtl(action, target) {
+    if (voice.isHost) voiceExecCtl(voice.myId, action, target);
+    else voiceSendToHost({ type: 'ctl', action, target });
+  }
+
+  function voiceUiClaimHost() {
+    if (voice.controllerId && voice.controllerId !== voice.myId && voice.roster[voice.controllerId]) {
+      voiceAlert(`এখন ${voice.roster[voice.controllerId].name} হোস্ট আছেন — একসাথে একজনই হোস্ট হতে পারেন`);
+      return;
+    }
+    if (voiceIsController()) voiceCtl('release');
+    else voiceCtl('claim');
+  }
+  function voiceUiMuteAll() { if (voiceIsController()) { voiceCtl('muteAll'); voiceAlert('🔇 সবার মাইক্রোফোন মিউট করা হয়েছে'); } }
+  function voiceUiAllowAll() { if (voiceIsController()) { voiceCtl('allowAll'); voiceAlert('🎙️ সবাই এখন কথা বলতে পারবেন'); } }
+
   function voiceBroadcastRoster() {
     if (!voice.isHost) return;
+    try {
+      const snap = voice._lastHands || {};
+      const cur = {};
+      Object.entries(voice.roster).forEach(([id, p]) => { cur[id] = { hand: !!p.hand }; });
+      voiceCheckHandAlerts(snap, voice.roster, voice.controllerId);
+      voice._lastHands = cur;
+    } catch (_) {}
     if (voice.roster[voice.myId]) {
       voice.roster[voice.myId].micOn = voice.micOn;
       voice.roster[voice.myId].camOn = voice.camOn;
     }
-    const payload = { type: 'roster', roster: voice.roster, hostId: voice.myId, ownerHash: voice.ownerHash };
+    if (voice.controllerId && !voice.roster[voice.controllerId]) voice.controllerId = null;
+    const payload = { type: 'roster', roster: voice.roster, hostId: voice.myId, controller: voice.controllerId };
     Object.values(voice.conns).forEach((c) => {
       try { if (c.open) c.send(payload); } catch (_) {}
     });
@@ -2972,9 +3067,14 @@
 
   function voiceHostSetLock(peerId, locked) {
     const p = voice.roster[peerId];
-    if (!p || p.isHost) return;
+    if (!p) return;
+    if (peerId === voice.controllerId && locked) return; // হোস্ট নিজে মিউট হবেন না
     p.locked = locked;
     if (!locked) p.hand = false;
+    if (peerId === voice.myId) {
+      voiceOnMemberData({ type: 'lock', locked });
+      return;
+    }
     const c = voice.conns[peerId];
     try { if (c && c.open) c.send({ type: 'lock', locked }); } catch (_) {}
   }
@@ -2983,24 +3083,24 @@
     voice.allLocked = true;
     Object.keys(voice.roster).forEach((id) => voiceHostSetLock(id, true));
     voiceBroadcastRoster();
-    voiceAlert('🔇 সবার মাইক্রোফোন মিউট করা হয়েছে');
   }
 
   function voiceHostAllowAll() {
     voice.allLocked = false;
     Object.keys(voice.roster).forEach((id) => voiceHostSetLock(id, false));
     voiceBroadcastRoster();
-    voiceAlert('🎙️ সবাই এখন কথা বলতে পারবেন');
   }
 
   function voiceHostLowerHand(peerId) {
     const p = voice.roster[peerId];
     if (!p) return;
     p.hand = false;
-    const c = voice.conns[peerId];
-    try { if (c && c.open) c.send({ type: 'handDown' }); } catch (_) {}
-    const strip = vEl('voice-alert-strip');
-    if (strip && !strip.dataset.tapToHear) strip.classList.add('hidden');
+    if (peerId === voice.myId) {
+      voiceOnMemberData({ type: 'handDown' });
+    } else {
+      const c = voice.conns[peerId];
+      try { if (c && c.open) c.send({ type: 'handDown' }); } catch (_) {}
+    }
     voiceBroadcastRoster();
   }
 
@@ -3018,8 +3118,10 @@
       voice.locked = !!msg.locked;
       voiceEnterRoom();
     } else if (msg.type === 'roster') {
+      voiceCheckHandAlerts(voice.roster, msg.roster || {}, msg.controller || null);
       voice.roster = msg.roster || {};
-      if (msg.ownerHash) voice.ownerHash = msg.ownerHash;
+      voice.controllerId = msg.controller || null;
+      voiceUpdateControls();
       voiceSyncCalls();
       voiceRenderRoster();
     } else if (msg.type === 'handover') {
@@ -3157,9 +3259,14 @@
   }
 
   function voiceToggleHand() {
-    if (voice.isHost) return;
+    if (voiceIsController()) return;
     voice.handRaised = !voice.handRaised;
-    voiceSendToHost({ type: 'hand', raised: voice.handRaised });
+    if (voice.isHost) {
+      if (voice.roster[voice.myId]) voice.roster[voice.myId].hand = voice.handRaised;
+      voiceBroadcastRoster();
+    } else {
+      voiceSendToHost({ type: 'hand', raised: voice.handRaised });
+    }
     voiceUpdateControls();
     voiceAlert(voice.handRaised ? '✋ হাত তোলা হয়েছে — হোস্ট জানতে পেরেছেন' : 'হাত নামানো হয়েছে');
   }
@@ -3181,11 +3288,18 @@
     if (vEl('voice-speaker-label')) vEl('voice-speaker-label').textContent = voice.speakerOn ? 'স্পিকার অন' : 'স্পিকার অফ';
     const handBtn = vEl('voice-hand-btn');
     if (handBtn) {
-      handBtn.classList.toggle('hidden', voice.isHost);
+      handBtn.classList.toggle('hidden', voiceIsController());
       handBtn.classList.toggle('active', voice.handRaised);
     }
     if (vEl('voice-hand-label')) vEl('voice-hand-label').textContent = voice.handRaised ? 'হাত নামান' : 'হ্যান্ড রেইজ';
     if (vEl('voice-leave-label')) vEl('voice-leave-label').textContent = 'Leave Meeting';
+    const hostBar = vEl('voice-host-controls');
+    if (hostBar) hostBar.classList.toggle('hidden', !voiceIsController());
+    if (voice.joined) {
+      const ctrl = voice.controllerId && voice.roster[voice.controllerId];
+      voiceSetStatus(voiceIsController() ? '👑 আপনি হোস্ট — লাইভ'
+        : (ctrl ? `🟢 লাইভ · হোস্ট: ${ctrl.name}` : '🟢 লাইভ · এখন কোনো হোস্ট নেই'));
+    }
     const camBtn = vEl('voice-cam-btn');
     if (camBtn) camBtn.classList.toggle('active', voice.camOn);
     if (vEl('voice-cam-icon')) vEl('voice-cam-icon').textContent = voice.camOn ? '📹' : '📷';
@@ -3199,42 +3313,67 @@
   function voiceRenderRoster() {
     const list = vEl('voice-participants-list');
     const countEl = vEl('voice-participant-count');
-    const entries = Object.entries(voice.roster).sort((a, b) => (b[1].isHost ? 1 : 0) - (a[1].isHost ? 1 : 0));
+    const ctrlId = voice.controllerId;
+    const amCtrl = voiceIsController();
+    const entries = Object.entries(voice.roster).sort((a, b) =>
+      ((b[0] === ctrlId ? 2 : 0) + (b[0] === voice.myId ? 1 : 0)) -
+      ((a[0] === ctrlId ? 2 : 0) + (a[0] === voice.myId ? 1 : 0)) ||
+      ((a[1].seq || 0) - (b[1].seq || 0)));
     if (countEl) {
       countEl.textContent = toBengaliNumber(entries.length);
     }
     if (!list) return;
     list.innerHTML = entries.map(([id, p]) => {
+      const isMe = id === voice.myId;
+      const isCtrl = id === ctrlId;
       const speaking = p.micOn && !p.locked;
-      const me = id === voice.myId ? ' (আপনি)' : '';
+      const me = isMe ? ' (আপনি)' : '';
       const ls = voice.linkState[id];
-      const link = id === voice.myId ? '' : (ls === 'ok' ? ' · 🔗 অডিও সংযুক্ত' : (ls === 'failed' ? ' · ❌ সংযোগ ব্যর্থ' : ' · ⏳ সংযোগ হচ্ছে'));
-      const lowerHand = voice.isHost && !p.isHost && p.hand
+      const link = isMe ? '' : (ls === 'ok' ? ' · 🔗 অডিও সংযুক্ত' : (ls === 'failed' ? ' · ❌ সংযোগ ব্যর্থ' : ' · ⏳ সংযোগ হচ্ছে'));
+      // 👑 আইকন সবার নামের পাশে: নিজের আইকনে চাপলে হোস্ট হবেন (হোস্ট না থাকলে), আবার চাপলে ছেড়ে দেবেন
+      let crown;
+      if (isCtrl) {
+        crown = isMe
+          ? '<button type="button" class="voice-crown is-host mine" title="হোস্ট ছেড়ে দিন">👑 হোস্ট</button>'
+          : '<span class="voice-crown is-host">👑 হোস্ট</span>';
+      } else if (isMe && !ctrlId) {
+        crown = '<button type="button" class="voice-crown mine claimable" title="হোস্ট হোন">👑</button>';
+      } else {
+        crown = `<span class="voice-crown${isMe ? ' mine' : ''}" title="${ctrlId ? 'অন্য কেউ হোস্ট আছেন' : 'হোস্ট হতে নিজের নামের পাশের 👑 চাপুন'}">👑</span>`;
+      }
+      const lowerHand = amCtrl && !isMe && p.hand
         ? `<button type="button" class="voice-p-lower" data-peer="${voiceEscape(id)}" title="হাত নামিয়ে দিন">✋✓</button>`
         : '';
-      const hostCtrl = voice.isHost && !p.isHost
+      const hostCtrl = amCtrl && !isMe
         ? lowerHand + `<button type="button" class="voice-p-toggle ${p.locked ? 'is-locked' : ''}" data-peer="${voiceEscape(id)}">${p.locked ? '🎙️ আনমিউট' : '🔇 মিউট'}</button>`
         : '';
       return `
-        <div class="voice-participant ${p.hand ? 'hand-up' : ''}" data-peer="${voiceEscape(id)}">
+        <div class="voice-participant ${p.hand ? 'hand-up' : ''} ${isCtrl ? 'is-controller' : ''}" data-peer="${voiceEscape(id)}">
           <div class="voice-p-avatar">${voiceEscape((p.name || '?').trim().charAt(0))}</div>
           <div class="voice-p-info">
-            <div class="voice-p-name">${voiceEscape(p.name)}${me} ${p.isHost ? '<span class="voice-host-tag">👑 হোস্ট</span>' : ''}${p.hand ? ' <span class="voice-hand-tag">✋</span>' : ''} <span class="voice-speak-ind" title="কথা বলছেন">🎙️</span></div>
-            <div class="voice-p-state">${p.hand ? '✋ অনুমতি চাইছেন · ' : ''}${p.locked ? '🔒 হোস্ট মিউট' : (speaking ? '🎙️ মাইক চালু' : '🔇 মাইক বন্ধ')}${p.camOn ? ' · 📹' : ''}${link}</div>
+            <div class="voice-p-name">${voiceEscape(p.name)}${me} ${crown}${p.hand ? ' <span class="voice-hand-tag">✋</span>' : ''} <span class="voice-speak-ind" title="কথা বলছেন">🎙️</span></div>
+            <div class="voice-p-state">${p.hand ? '✋ কথা বলতে চাইছেন · ' : ''}${p.locked ? '🔒 হোস্ট মিউট' : (speaking ? '🎙️ মাইক চালু' : '🔇 মাইক বন্ধ')}${p.camOn ? ' · 📹' : ''}${link}</div>
           </div>
           ${hostCtrl}
         </div>`;
     }).join('');
-    if (voice.isHost) {
+    list.querySelectorAll('button.voice-crown.mine').forEach((btn) => {
+      btn.addEventListener('click', voiceUiClaimHost);
+    });
+    list.querySelectorAll('span.voice-crown.mine').forEach((sp) => {
+      sp.addEventListener('click', voiceUiClaimHost);
+    });
+    if (amCtrl) {
       list.querySelectorAll('.voice-p-toggle').forEach((btn) => {
-        btn.addEventListener('click', () => voiceHostToggleOne(btn.getAttribute('data-peer')));
+        btn.addEventListener('click', () => voiceCtl('toggle', btn.getAttribute('data-peer')));
       });
       list.querySelectorAll('.voice-p-lower').forEach((btn) => {
-        btn.addEventListener('click', () => voiceHostLowerHand(btn.getAttribute('data-peer')));
+        btn.addEventListener('click', () => voiceCtl('lowerHand', btn.getAttribute('data-peer')));
       });
     }
     voiceRefreshSpeakingMarks();
     voiceRenderVideos();
+    voiceUpdateControls();
   }
 
   function voiceCleanup() {
@@ -3248,6 +3387,8 @@
     voice.remoteStreams = {};
     try { if (voice.anchor && !voice.anchor.destroyed) voice.anchor.destroy(); } catch (_) {}
     voice.anchor = null;
+    voice.controllerId = null;
+    voice._lastHands = {};
     voice.isOwnerHost = false;
     voice.ownerHash = '';
     voice.expectedHost = null;
@@ -3293,7 +3434,7 @@
       vEl('voice-lobby-view') && vEl('voice-lobby-view').classList.remove('hidden');
       vEl('voice-active-view') && vEl('voice-active-view').classList.add('hidden');
       voiceSetLobbyBusy(false);
-      voiceSetRoomLive(false);
+      setTimeout(voiceProbeRoom, 2000);
       const bd = vEl('voice-room-backdrop');
       if (bd && !bd.classList.contains('hidden')) setTimeout(voiceStartProbing, 1500);
       if (!silent) showToast('আপনি মিটিং থেকে বের হয়েছেন');
@@ -3302,15 +3443,14 @@
 
   function initVoiceRoom() {
     bindEvent('voice-close-lobby-btn', 'click', closeVoiceRoomPanel);
-    bindEvent('voice-create-btn', 'click', () => voiceStart(true));
     bindEvent('voice-join-btn', 'click', () => voiceStart(false));
     bindEvent('voice-mic-btn', 'click', voiceToggleMic);
     bindEvent('voice-speaker-btn', 'click', voiceToggleSpeaker);
     bindEvent('voice-hand-btn', 'click', voiceToggleHand);
     bindEvent('voice-cam-btn', 'click', voiceToggleCamera);
     bindEvent('voice-leave-btn', 'click', () => voiceLeave(false));
-    bindEvent('host-mute-all-btn', 'click', voiceHostMuteAll);
-    bindEvent('host-allow-all-btn', 'click', voiceHostAllowAll);
+    bindEvent('host-mute-all-btn', 'click', voiceUiMuteAll);
+    bindEvent('host-allow-all-btn', 'click', voiceUiAllowAll);
     bindEvent('voice-room-backdrop', 'pointerdown', () => { if (voice.joined) voiceResumeAllAudio(); });
     bindEvent('voice-alert-strip', 'click', voiceResumeAllAudio);
     // ফোন লক/অ্যাপ বদলের পর ফিরে এলে অডিও আবার চালু
@@ -3318,6 +3458,7 @@
       if (document.visibilityState === 'visible' && voice.joined) voiceResumeAllAudio();
     });
     window.addEventListener('pagehide', () => { if (voice.joined) voiceLeave(true); });
+    voiceStartBackgroundProbe();
   }
 
   // ==================== PWA INSTALL PROMPT & SERVICE WORKER ====================
