@@ -1993,3 +1993,187 @@ body.install-banner-visible .login-screen {
 @keyframes sangsadLiveBlink {
   to { visibility: hidden; }
 }
+
+/* ==================== মিটিং চলাকালীন Google Meet-এর মতো স্ক্রিন ==================== */
+.voice-meet-timer { font-size: 11px; color: rgba(255,255,255,0.7); font-weight: 600; letter-spacing: 0.5px; }
+.voice-meet-main { display: contents; }
+.voice-people-panel { display: contents; }
+.voice-people-head { display: flex; align-items: center; justify-content: space-between; font-size: 14px; font-weight: 700; color: var(--village-green-dark); }
+.voice-people-close { display: none; }
+.voice-people-badge { display: none; }
+.voice-ctrl-btn.people-btn { display: none; }
+.voice-tile-avatar, .voice-tile-badges { display: none; }
+
+.voice-room-backdrop.in-meet { padding: 0; background: #111413; }
+.voice-room-backdrop.in-meet .voice-room-card {
+  max-width: none; max-height: none; width: 100%; height: 100%;
+  border: none; border-radius: 0; background: #1A1F1C; box-shadow: none;
+}
+.voice-room-backdrop.in-meet .voice-room-header {
+  background: transparent; padding: 10px 14px 6px;
+}
+.voice-room-backdrop.in-meet .voice-mic-badge { width: 30px; height: 30px; font-size: 15px; }
+.voice-room-backdrop.in-meet .voice-room-title { font-size: 15px; }
+.voice-room-backdrop.in-meet .voice-header-close { background: rgba(255,255,255,0.08); border-color: rgba(255,255,255,0.18); }
+.voice-room-backdrop.in-meet .voice-active-body { padding: 0 10px 10px; gap: 8px; position: relative; }
+
+/* স্টেজ + সদস্য প্যানেল পাশাপাশি */
+.voice-room-backdrop.in-meet .voice-meet-main {
+  display: flex; flex: 1; min-height: 0; gap: 10px; position: relative;
+}
+.voice-room-backdrop.in-meet .voice-stage {
+  flex: 1; min-height: 0; max-height: none;
+  display: grid; gap: 8px;
+  grid-template-columns: 1fr; grid-auto-rows: 1fr;
+  overflow-y: auto; align-content: stretch;
+}
+.voice-room-backdrop.in-meet .voice-stage.n2 { grid-template-columns: 1fr; }
+.voice-room-backdrop.in-meet .voice-stage.n4,
+.voice-room-backdrop.in-meet .voice-stage.n6 { grid-template-columns: repeat(2, 1fr); }
+.voice-room-backdrop.in-meet .voice-stage.n9,
+.voice-room-backdrop.in-meet .voice-stage.nx { grid-template-columns: repeat(3, 1fr); }
+.voice-room-backdrop.in-meet .voice-stage.nx { grid-auto-rows: minmax(110px, 1fr); }
+@media (min-width: 720px) {
+  .voice-room-backdrop.in-meet .voice-stage.n2 { grid-template-columns: repeat(2, 1fr); }
+  .voice-room-backdrop.in-meet .voice-stage.n6 { grid-template-columns: repeat(3, 1fr); }
+  .voice-room-backdrop.in-meet .voice-stage.nx { grid-template-columns: repeat(4, 1fr); }
+}
+.voice-room-backdrop.in-meet .voice-video-tile {
+  aspect-ratio: auto; min-height: 0;
+  background: #2A302C; border: 2px solid transparent; border-radius: 14px;
+  display: flex; align-items: center; justify-content: center;
+  transition: border-color .15s, box-shadow .15s;
+}
+.voice-room-backdrop.in-meet .voice-video-tile video {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: cover; display: none; background: #000;
+}
+.voice-room-backdrop.in-meet .voice-video-tile.has-video video { display: block; }
+.voice-room-backdrop.in-meet .voice-video-tile.self video { transform: scaleX(-1); }
+.voice-room-backdrop.in-meet .voice-tile-avatar {
+  display: flex; align-items: center; justify-content: center;
+  width: clamp(54px, 26%, 110px); aspect-ratio: 1; border-radius: 50%;
+  color: #fff; font-weight: 700; font-size: clamp(22px, 5vw, 44px);
+  transition: box-shadow .15s;
+}
+.voice-room-backdrop.in-meet .voice-video-tile.has-video .voice-tile-avatar { display: none; }
+.voice-room-backdrop.in-meet .voice-video-tile.speaking {
+  border-color: var(--leaf-green); box-shadow: 0 0 0 2px rgba(76,175,80,0.45);
+}
+.voice-room-backdrop.in-meet .voice-video-tile.speaking .voice-tile-avatar {
+  box-shadow: 0 0 0 5px rgba(76,175,80,0.55), 0 0 0 10px rgba(76,175,80,0.2);
+}
+.voice-room-backdrop.in-meet .voice-video-tile.hand-up { border-color: var(--harvest-gold); }
+.voice-room-backdrop.in-meet .voice-tile-badges {
+  display: flex; gap: 5px; position: absolute; top: 8px; right: 8px;
+}
+.voice-tile-badges span {
+  display: none; width: 26px; height: 26px; border-radius: 50%;
+  align-items: center; justify-content: center; font-size: 13px;
+  background: rgba(0,0,0,0.55);
+}
+.voice-video-tile.mic-off .voice-tile-mic { display: inline-flex; }
+.voice-video-tile.hand-up .voice-tile-hand { display: inline-flex; background: var(--harvest-gold); animation: voiceSpeakPulse 1s ease-in-out infinite; }
+.voice-room-backdrop.in-meet .voice-video-name {
+  right: auto; max-width: calc(100% - 16px); left: 8px; bottom: 8px;
+  background: rgba(0,0,0,0.5); font-size: 12px; padding: 3px 9px; border-radius: 8px;
+}
+.voice-room-backdrop.in-meet .voice-video-flip { top: 8px; left: 8px; bottom: auto; right: auto; display: none; }
+.voice-room-backdrop.in-meet .voice-video-tile.self.has-video .voice-video-flip { display: block; }
+
+/* সদস্য প্যানেল */
+.voice-room-backdrop.in-meet .voice-people-panel {
+  display: none; flex-direction: column; gap: 10px;
+  width: 340px; flex-shrink: 0; min-height: 0;
+  background: var(--paddy-cream); border-radius: 14px; padding: 12px;
+  overflow: hidden;
+}
+.voice-room-backdrop.in-meet.people-open .voice-people-panel { display: flex; }
+.voice-room-backdrop.in-meet .voice-people-close {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; border-radius: 50%; border: none; cursor: pointer;
+  background: var(--card-border); font-family: inherit; font-weight: 700;
+}
+.voice-room-backdrop.in-meet .voice-participants-list { min-height: 0; }
+@media (max-width: 720px) {
+  .voice-room-backdrop.in-meet .voice-people-panel {
+    position: absolute; inset: 0; width: auto; z-index: 5;
+    box-shadow: 0 8px 30px rgba(0,0,0,0.5);
+  }
+}
+
+/* নোটিফিকেশন স্ট্রিপ স্টেজের ওপর ভাসবে */
+.voice-room-backdrop.in-meet .voice-alert-strip {
+  position: absolute; top: 4px; left: 50%; transform: translateX(-50%);
+  z-index: 6; max-width: calc(100% - 30px); box-shadow: 0 6px 18px rgba(0,0,0,0.4);
+}
+
+/* নিচের গোল বাটন বার */
+.voice-room-backdrop.in-meet .voice-control-bar {
+  border-top: none; padding: 6px 0 calc(4px + env(safe-area-inset-bottom));
+  justify-content: center; gap: 10px;
+}
+.voice-room-backdrop.in-meet .voice-ctrl-btn {
+  flex: 0 0 auto; width: 58px; background: transparent; border: none;
+  color: rgba(255,255,255,0.8); padding: 0; gap: 4px;
+}
+.voice-room-backdrop.in-meet .voice-ctrl-btn .ctrl-icon {
+  position: relative;
+  width: 48px; height: 48px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  background: #3C4440; font-size: 20px;
+  transition: background .15s;
+}
+.voice-room-backdrop.in-meet .voice-ctrl-btn .ctrl-label {
+  font-size: 10px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 64px;
+}
+.voice-room-backdrop.in-meet .voice-ctrl-btn.people-btn { display: flex; }
+.voice-room-backdrop.in-meet #voice-mic-btn:not(.active) .ctrl-icon,
+.voice-room-backdrop.in-meet #voice-speaker-btn:not(.active) .ctrl-icon,
+.voice-room-backdrop.in-meet .voice-ctrl-btn.locked .ctrl-icon { background: #D93025; }
+.voice-room-backdrop.in-meet #voice-cam-btn.active .ctrl-icon,
+.voice-room-backdrop.in-meet .voice-ctrl-btn.people-btn.active .ctrl-icon { background: var(--village-green); }
+.voice-room-backdrop.in-meet #voice-hand-btn.active .ctrl-icon { background: var(--harvest-gold); }
+.voice-room-backdrop.in-meet .voice-ctrl-btn.leave-btn { width: 72px; }
+.voice-room-backdrop.in-meet .voice-ctrl-btn.leave-btn .ctrl-icon {
+  width: 66px; border-radius: 26px; background: #D93025; transform: rotate(135deg);
+}
+.voice-room-backdrop.in-meet .voice-ctrl-btn.leave-btn .ctrl-label { max-width: 72px; }
+.voice-room-backdrop.in-meet .voice-ctrl-btn:active .ctrl-icon { transform: scale(0.93); }
+.voice-room-backdrop.in-meet .voice-ctrl-btn.leave-btn:active .ctrl-icon { transform: rotate(135deg) scale(0.93); }
+.voice-room-backdrop.in-meet .voice-people-badge {
+  display: inline-flex; position: absolute; top: -3px; right: -3px;
+  min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px;
+  background: var(--harvest-gold); color: var(--village-green-dark);
+  font-size: 10px; font-weight: 800; align-items: center; justify-content: center;
+  transform: none;
+}
+@media (max-width: 400px) {
+  .voice-room-backdrop.in-meet .voice-control-bar { gap: 4px; }
+  .voice-room-backdrop.in-meet .voice-ctrl-btn { width: 52px; }
+  .voice-room-backdrop.in-meet .voice-ctrl-btn .ctrl-icon { width: 44px; height: 44px; font-size: 18px; }
+  .voice-room-backdrop.in-meet .voice-ctrl-btn.leave-btn .ctrl-icon { width: 58px; }
+}
+
+
+/* ==================== সদস্যের ছবি ==================== */
+.member-photo-img {
+  width: 100%; height: 100%; border-radius: 50%;
+  object-fit: cover; display: block;
+}
+.avatar-circle:has(.member-photo-img),
+.profile-avatar:has(.member-photo-img) { padding: 0; overflow: visible; }
+.profile-avatar-wrap { position: relative; flex-shrink: 0; }
+.profile-photo-btn {
+  position: absolute; right: -4px; bottom: -4px;
+  width: 26px; height: 26px; border-radius: 50%;
+  background: var(--village-green); border: 2px solid #fff;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 12px; cursor: pointer;
+}
+.profile-photo-remove {
+  position: absolute; left: -5px; top: -5px;
+  width: 22px; height: 22px; border-radius: 50%;
+  border: 2px solid #fff; background: var(--expense-red); color: #fff;
+  font-size: 10px; font-weight: 800; cursor: pointer; font-family: inherit; line-height: 1; padding: 0;
+}

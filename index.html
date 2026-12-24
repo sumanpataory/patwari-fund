@@ -323,6 +323,7 @@
           <div>
             <div class="voice-room-title">পাটওয়ারী সংসদ</div>
             <div id="voice-room-status" class="voice-room-status">অডিও ভয়েস রুম</div>
+            <div id="voice-meet-timer" class="voice-meet-timer hidden">০০:০০</div>
           </div>
         </div>
         <button id="voice-close-lobby-btn" type="button" class="voice-header-close" aria-label="বন্ধ করুন">✕</button>
@@ -331,8 +332,6 @@
       <!-- Lobby View (Enter Mandatory Name + Create / Join) -->
       <div id="voice-lobby-view" class="voice-lobby-body">
         <div class="voice-lobby-emblem">🎙️</div>
-        <h3 class="voice-lobby-heading">অডিও মিটিংয়ে যোগ দিন</h3>
-        <p class="voice-lobby-subtext">ক্যামেরা ছাড়া শুধুমাত্র ভয়েস কল — কম ইন্টারনেটেই সবাই একসাথে কথা বলুন</p>
 
         <div class="input-group" style="width:100%;text-align:left;margin-top:16px;">
           <label for="voice-user-name" class="input-label">আপনার নাম লিখুন *</label>
@@ -365,28 +364,33 @@
         <!-- Live Alert / Hand Raise Notification Strip -->
         <div id="voice-alert-strip" class="voice-alert-strip hidden"></div>
 
-        <!-- Host Microphone Control Bar (Visible ONLY to Host) -->
-        <div id="voice-host-controls" class="voice-host-controls hidden">
-          <div class="host-controls-label">হোস্ট কন্ট্রোল (মাইক্রোফোন লক সিস্টেম):</div>
-          <div class="host-controls-btns">
-            <button id="host-mute-all-btn" type="button" class="btn-host-mute">
-              🔇 সবাইকে মিউট করুন (Mute All)
-            </button>
-            <button id="host-allow-all-btn" type="button" class="btn-host-allow">
-              🎙️ সবার জন্য আনমিউট (Allow All)
-            </button>
-          </div>
-        </div>
+        <!-- মিটিং স্টেজ: সবার টাইল (Google Meet-এর মতো) -->
+        <div class="voice-meet-main">
+          <div id="voice-video-grid" class="voice-video-grid voice-stage"></div>
 
-        <!-- Participants List -->
-        <!-- Video Grid (ক্যামেরা চালু থাকলে দেখা যাবে) -->
-        <div id="voice-video-grid" class="voice-video-grid hidden"></div>
+          <!-- সদস্য প্যানেল (👥 চাপলে খোলে) -->
+          <aside id="voice-people-panel" class="voice-people-panel">
+            <div class="voice-people-head">
+              <span>মিটিংয়ে যুক্ত সদস্যগণ <span id="voice-participant-count" class="count-badge">০</span></span>
+              <button id="voice-people-close" type="button" class="voice-people-close" aria-label="বন্ধ করুন">✕</button>
+            </div>
 
-        <div class="voice-participants-header">
-          <span>মিটিংয়ে যুক্ত সদস্যগণ</span>
-          <span id="voice-participant-count" class="count-badge">০</span>
+            <!-- Host Microphone Control Bar (Visible ONLY to Host) -->
+            <div id="voice-host-controls" class="voice-host-controls hidden">
+              <div class="host-controls-label">হোস্ট কন্ট্রোল (মাইক্রোফোন লক সিস্টেম):</div>
+              <div class="host-controls-btns">
+                <button id="host-mute-all-btn" type="button" class="btn-host-mute">
+                  🔇 সবাইকে মিউট করুন (Mute All)
+                </button>
+                <button id="host-allow-all-btn" type="button" class="btn-host-allow">
+                  🎙️ সবার জন্য আনমিউট (Allow All)
+                </button>
+              </div>
+            </div>
+
+            <div id="voice-participants-list" class="voice-participants-list"></div>
+          </aside>
         </div>
-        <div id="voice-participants-list" class="voice-participants-list"></div>
 
         <!-- Hidden Audio Elements Pool for Peer WebRTC Streams -->
         <div id="voice-audio-pool" class="voice-audio-pool" aria-hidden="true"></div>
@@ -411,6 +415,11 @@
           <button id="voice-hand-btn" type="button" class="voice-ctrl-btn hidden">
             <span class="ctrl-icon">✋</span>
             <span id="voice-hand-label" class="ctrl-label">হ্যান্ড রেইজ</span>
+          </button>
+
+          <button id="voice-people-btn" type="button" class="voice-ctrl-btn people-btn" title="সদস্য তালিকা">
+            <span class="ctrl-icon">👥<span id="voice-people-badge" class="voice-people-badge">০</span></span>
+            <span class="ctrl-label">সদস্য</span>
           </button>
 
           <button id="voice-leave-btn" type="button" class="voice-ctrl-btn leave-btn">

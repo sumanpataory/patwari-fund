@@ -309,6 +309,57 @@
     return undefined;
   }
 
+  // ==================== সদস্যের ছবি ====================
+  function memberPhotoSrc(s) {
+    s = String(s || '').trim();
+    return /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(s) && s.length < 45000 ? s : '';
+  }
+
+  function memberAvatarHtml(member, emoji) {
+    const ph = member && memberPhotoSrc(member.photo);
+    return ph ? `<img class="member-photo-img" src="${ph}" alt="" loading="lazy" />` : emoji;
+  }
+
+  // ছবি ছোট করে (১২০×১২০) JPEG বানানো — শিটে কম জায়গা, কম ইন্টারনেটেও দ্রুত লোড
+  function resizePhotoFile(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const S = 120;
+          const c = document.createElement('canvas');
+          c.width = S; c.height = S;
+          const g = c.getContext('2d');
+          g.fillStyle = '#fff';
+          g.fillRect(0, 0, S, S);
+          const m = Math.min(img.width, img.height);
+          g.drawImage(img, (img.width - m) / 2, (img.height - m) / 2, m, m, 0, 0, S, S);
+          let q = 0.8;
+          let data = c.toDataURL('image/jpeg', q);
+          while (data.length >= 40000 && q > 0.3) { q -= 0.15; data = c.toDataURL('image/jpeg', q); }
+          URL.revokeObjectURL(url);
+          memberPhotoSrc(data) ? resolve(data) : reject(new Error('ছবি অনেক বড়'));
+        } catch (e) { URL.revokeObjectURL(url); reject(e); }
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('ছবিটি খোলা যায়নি')); };
+      img.src = url;
+    });
+  }
+
+  async function saveMemberPhoto(memberId, photo) {
+    try {
+      await postAction({ action: 'updateMemberPhoto', memberId, photo }, photo ? 'ছবি সংরক্ষণ হচ্ছে...' : 'ছবি মুছে ফেলা হচ্ছে...');
+      const m = state.members.find((x) => x.memberId === memberId);
+      if (m) {
+        m.photo = photo;
+        closeModal();
+        renderDashboard();
+        openMemberProfileModal(m);
+      }
+    } catch (_) {}
+  }
+
   function findString(obj, keys) {
     const val = findField(obj, keys);
     return val !== undefined ? String(val).trim() : '';
@@ -331,13 +382,15 @@
       const fatherName = findString(obj, ['FatherName', 'fatherName', 'father', 'পিতার নাম']);
       const mobile = findString(obj, ['Mobile', 'mobile', 'phone', 'মোবাইল']);
       const totalDeposit = findNumber(obj, ['TotalDeposit', 'totalDeposit', 'deposit', 'amount', 'মোট জমা']);
+      const photo = memberPhotoSrc(findString(obj, ['Photo', 'photo', 'ছবি']));
       if (name || id || mobile) {
         members.push({
           memberId: id || `MEM-${i + 1}`,
           name: name || (id ? `সদস্য ${id}` : `সদস্য ${i + 1}`),
           fatherName,
           mobile,
-          totalDeposit
+          totalDeposit,
+          photo
         });
       }
     });
@@ -779,7 +832,7 @@
         <div class="card member-card clickable ${due ? 'is-due' : ''}" data-member-id="${escapeHtml(member.memberId)}">
           <div class="member-left">
             <div class="avatar-wrap">
-              <div class="avatar-circle ${due ? 'is-due' : ''}">👤</div>
+              <div class="avatar-circle ${due ? 'is-due' : ''}">${memberAvatarHtml(member, '👤')}</div>
               ${due ? '<span class="due-dot"></span>' : ''}
             </div>
             <div class="member-info">
@@ -1030,9 +1083,16 @@
 
       <div class="modal-body">
         <div class="profile-top">
-          <div class="profile-avatar ${due ? 'is-due' : ''}">
-            👤
-            ${due ? '<span class="due-dot"></span>' : ''}
+          <div class="profile-avatar-wrap">
+            <div class="profile-avatar ${due ? 'is-due' : ''}">
+              ${memberAvatarHtml(member, '👤')}
+              ${due ? '<span class="due-dot"></span>' : ''}
+            </div>
+            <label class="profile-photo-btn" title="${member.photo ? 'ছবি বদলান' : 'ছবি দিন'}">
+              📷
+              <input type="file" accept="image/*" id="profile-photo-input" class="hidden" />
+            </label>
+            ${member.photo ? '<button type="button" class="profile-photo-remove" id="profile-photo-remove" title="ছবি মুছুন">✕</button>' : ''}
           </div>
           <div style="flex:1;min-width:0;">
             <h3 style="font-size:19px;color:var(--village-green-dark);">${escapeHtml(member.name)}</h3>
@@ -1105,6 +1165,26 @@
       </div>
     `);
 
+    const photoInput = document.getElementById('profile-photo-input');
+    if (photoInput) {
+      photoInput.addEventListener('change', async () => {
+        const file = photoInput.files && photoInput.files[0];
+        photoInput.value = '';
+        if (!file) return;
+        try {
+          const data = await resizePhotoFile(file);
+          saveMemberPhoto(member.memberId, data);
+        } catch (err) {
+          showToast(err.message || 'ছবি যোগ করা যায়নি');
+        }
+      });
+    }
+    const photoRemove = document.getElementById('profile-photo-remove');
+    if (photoRemove) {
+      photoRemove.addEventListener('click', () => {
+        if (confirm('ছবিটি মুছে ফেলবেন?')) saveMemberPhoto(member.memberId, '');
+      });
+    }
     document.getElementById('modal-close-x').addEventListener('click', closeModal);
     document.getElementById('modal-bottom-close').addEventListener('click', closeModal);
 
@@ -2528,17 +2608,27 @@
   }
 
   // ---------- ভিডিও গ্রিড ----------
+  // Google Meet-এর মতো স্টেজ: প্রত্যেক সদস্যের একটি টাইল (ক্যামেরা থাকলে ভিডিও, না থাকলে নামের অক্ষর)
+  const VOICE_TILE_COLORS = ['#1E7B34', '#C77700', '#1565C0', '#8E24AA', '#C62828', '#00838F', '#5D4037', '#AD1457'];
+  function voiceTileColor(id) {
+    let h = 0;
+    for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+    return VOICE_TILE_COLORS[h % VOICE_TILE_COLORS.length];
+  }
   function voiceRenderVideos() {
     const grid = vEl('voice-video-grid');
     if (!grid) return;
+    const esc = (s) => (window.CSS && CSS.escape ? CSS.escape(s) : s);
+    const ctrlId = voice.controllerId;
     const want = [];
-    if (voice.joined && voice.camOn && voice.camTrack) {
-      want.push({ id: voice.myId, name: voice.myName + ' (আপনি)', self: true });
+    if (voice.joined) {
+      Object.entries(voice.roster).forEach(([id, p]) => {
+        const self = id === voice.myId;
+        const hasVideo = self ? !!(voice.camOn && voice.camTrack) : !!(p.camOn && voice.remoteStreams[id]);
+        want.push({ id, p, self, hasVideo });
+      });
+      want.sort((x, y) => (y.self ? 1 : 0) - (x.self ? 1 : 0) || ((x.p.seq || 0) - (y.p.seq || 0)));
     }
-    Object.entries(voice.roster).forEach(([id, p]) => {
-      if (id === voice.myId) return;
-      if (p.camOn && voice.remoteStreams[id]) want.push({ id, name: p.name, self: false });
-    });
     const wantIds = new Set(want.map((w) => w.id));
     grid.querySelectorAll('.voice-video-tile').forEach((tile) => {
       if (!wantIds.has(tile.getAttribute('data-vpeer'))) {
@@ -2547,20 +2637,20 @@
         tile.remove();
       }
     });
-    want.forEach((w) => {
-      let tile = grid.querySelector(`.voice-video-tile[data-vpeer="${CSS && CSS.escape ? CSS.escape(w.id) : w.id}"]`);
+    want.forEach((w, idx) => {
+      let tile = grid.querySelector(`.voice-video-tile[data-vpeer="${esc(w.id)}"]`);
       if (!tile) {
         tile = document.createElement('div');
         tile.className = 'voice-video-tile' + (w.self ? ' self' : '');
         tile.setAttribute('data-vpeer', w.id);
+        tile.innerHTML = '<div class="voice-tile-avatar"></div>' +
+          '<div class="voice-tile-badges"><span class="voice-tile-hand">✋</span><span class="voice-tile-mic">🔇</span></div>' +
+          '<div class="voice-video-name"></div>';
         const v = document.createElement('video');
         v.autoplay = true;
         v.muted = true; // শব্দ আসে আলাদা অডিও থেকে
         v.setAttribute('playsinline', 'true');
-        tile.appendChild(v);
-        const label = document.createElement('div');
-        label.className = 'voice-video-name';
-        tile.appendChild(label);
+        tile.insertBefore(v, tile.firstChild);
         if (w.self) {
           const flip = document.createElement('button');
           flip.type = 'button';
@@ -2570,22 +2660,73 @@
           flip.addEventListener('click', voiceFlipCamera);
           tile.appendChild(flip);
         }
-        grid.appendChild(tile);
       }
+      if (grid.children[idx] !== tile) grid.insertBefore(tile, grid.children[idx] || null);
+      const p = w.p;
+      const av = tile.querySelector('.voice-tile-avatar');
+      av.textContent = (p.name || '?').trim().charAt(0) || '?';
+      av.style.background = voiceTileColor(w.id);
+      tile.querySelector('.voice-video-name').textContent =
+        (w.id === ctrlId ? '👑 ' : '') + (p.name || 'সদস্য') + (w.self ? ' (আপনি)' : '');
+      tile.classList.toggle('has-video', w.hasVideo);
+      tile.classList.toggle('mic-off', !(p.micOn && !p.locked));
+      tile.classList.toggle('hand-up', !!p.hand);
+      tile.classList.toggle('is-controller', w.id === ctrlId);
       const v = tile.querySelector('video');
-      const src = w.self ? new MediaStream([voice.camTrack]) : voice.remoteStreams[w.id];
-      if (w.self) {
-        if (!v.srcObject || v.srcObject.getVideoTracks()[0] !== voice.camTrack) v.srcObject = src;
-      } else if (v.srcObject !== src) {
-        v.srcObject = src;
+      if (w.hasVideo) {
+        if (w.self) {
+          if (!v.srcObject || v.srcObject.getVideoTracks()[0] !== voice.camTrack) v.srcObject = new MediaStream([voice.camTrack]);
+        } else if (v.srcObject !== voice.remoteStreams[w.id]) {
+          v.srcObject = voice.remoteStreams[w.id];
+        }
+        const pp = v.play();
+        if (pp && pp.catch) pp.catch(() => {});
+      } else if (v.srcObject) {
+        v.srcObject = null;
       }
-      const pp = v.play();
-      if (pp && pp.catch) pp.catch(() => {});
-      tile.querySelector('.voice-video-name').textContent = w.name;
     });
-    grid.classList.toggle('hidden', want.length === 0);
-    grid.classList.toggle('one', want.length === 1);
+    const n = want.length;
+    grid.className = 'voice-video-grid voice-stage n' + (n <= 1 ? 1 : n === 2 ? 2 : n <= 4 ? 4 : n <= 6 ? 6 : n <= 9 ? 9 : 'x');
+    const badge = vEl('voice-people-badge');
+    if (badge) badge.textContent = toBengaliNumber(n);
     voiceRefreshSpeakingMarks();
+  }
+
+  // মিটিংয়ের সময় গণনা
+  let voiceTimerInt = null;
+  function voiceStartMeetUi() {
+    const bd = vEl('voice-room-backdrop');
+    if (bd) bd.classList.add('in-meet');
+    const t = vEl('voice-meet-timer');
+    if (t) t.classList.remove('hidden');
+    if (!voice.joinedAt) voice.joinedAt = Date.now();
+    if (voiceTimerInt) return;
+    const pad = (x) => String(x).padStart(2, '0');
+    const tick = () => {
+      const el = vEl('voice-meet-timer');
+      if (!el || !voice.joinedAt) return;
+      const s = Math.floor((Date.now() - voice.joinedAt) / 1000);
+      const hh = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60), ss = s % 60;
+      el.textContent = toBengaliNumber((hh ? hh + ':' : '') + pad(mm) + ':' + pad(ss));
+    };
+    tick();
+    voiceTimerInt = setInterval(tick, 1000);
+  }
+  function voiceStopMeetUi() {
+    const bd = vEl('voice-room-backdrop');
+    if (bd) bd.classList.remove('in-meet', 'people-open');
+    const t = vEl('voice-meet-timer');
+    if (t) t.classList.add('hidden');
+    if (voiceTimerInt) { clearInterval(voiceTimerInt); voiceTimerInt = null; }
+    voice.joinedAt = 0;
+  }
+  function voiceTogglePeople(force) {
+    const bd = vEl('voice-room-backdrop');
+    if (!bd) return;
+    const open = typeof force === 'boolean' ? force : !bd.classList.contains('people-open');
+    bd.classList.toggle('people-open', open);
+    const b = vEl('voice-people-btn');
+    if (b) b.classList.toggle('active', open);
   }
 
   function voiceApplyMicTrack() {
@@ -2925,6 +3066,7 @@
 
   function voiceEnterRoom() {
     voice.joined = true;
+    voiceStartMeetUi();
     voiceSetLobbyBusy(false);
     vEl('voice-lobby-view') && vEl('voice-lobby-view').classList.add('hidden');
     vEl('voice-active-view') && vEl('voice-active-view').classList.remove('hidden');
@@ -3377,6 +3519,7 @@
   }
 
   function voiceCleanup() {
+    voiceStopMeetUi();
     voiceStopMeters();
     if (voice.camTrack) { try { voice.camTrack.stop(); } catch (_) {} }
     if (voice.placeholderVideo) { try { voice.placeholderVideo.stop(); } catch (_) {} }
@@ -3443,6 +3586,8 @@
 
   function initVoiceRoom() {
     bindEvent('voice-close-lobby-btn', 'click', closeVoiceRoomPanel);
+    bindEvent('voice-people-btn', 'click', () => voiceTogglePeople());
+    bindEvent('voice-people-close', 'click', () => voiceTogglePeople(false));
     bindEvent('voice-join-btn', 'click', () => voiceStart(false));
     bindEvent('voice-mic-btn', 'click', voiceToggleMic);
     bindEvent('voice-speaker-btn', 'click', voiceToggleSpeaker);
