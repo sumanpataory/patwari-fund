@@ -331,7 +331,12 @@
 
       <!-- Lobby View (Enter Mandatory Name + Create / Join) -->
       <div id="voice-lobby-view" class="voice-lobby-body">
-        <div class="voice-lobby-emblem">🎙️</div>
+        <div id="voice-lobby-photo" class="voice-lobby-emblem voice-lobby-photo" role="button" tabindex="0" title="নিজের ছবি দিন">
+          <span id="voice-lobby-photo-icon">🎙️</span>
+          <span class="voice-lobby-photo-cam">📷</span>
+        </div>
+        <button id="voice-lobby-photo-remove" type="button" class="voice-lobby-photo-remove hidden">✕ ছবি মুছুন</button>
+        <input id="voice-lobby-photo-input" type="file" accept="image/*" class="hidden" />
 
         <div class="input-group" style="width:100%;text-align:left;margin-top:16px;">
           <label for="voice-user-name" class="input-label">আপনার নাম লিখুন *</label>

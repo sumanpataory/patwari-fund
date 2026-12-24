@@ -2105,6 +2105,7 @@
   // হোস্টের সাথে সবার ডেটা কানেকশন (কন্ট্রোল), আর সবার মধ্যে সরাসরি অডিও (mesh)।
   const VOICE_ROOM_ID = 'patwari-lillahi-fund-sangsad-room-v1';
   const VOICE_NAME_KEY = 'patwari_voice_name';
+  const VOICE_PHOTO_KEY = 'patwari_voice_photo';
   const VOICE_ICE = {
     iceServers: [
       { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun2.l.google.com:19302', 'stun:global.stun.twilio.com:3478'] },
@@ -2405,6 +2406,87 @@
     }
   }
 
+  // ---------- মিটিংয়ের নিজের ছবি (ক্যামেরা বন্ধ থাকলে টাইলে দেখাবে) ----------
+  function voiceMyPhoto() {
+    try { return localStorage.getItem(VOICE_PHOTO_KEY) || ''; } catch (_) { return ''; }
+  }
+  function voiceRenderLobbyPhoto() {
+    const box = vEl('voice-lobby-photo');
+    const icon = vEl('voice-lobby-photo-icon');
+    const rm = vEl('voice-lobby-photo-remove');
+    const ph = voiceMyPhoto();
+    if (box) {
+      box.style.backgroundImage = ph ? `url("${ph}")` : '';
+      box.classList.toggle('has-photo', !!ph);
+    }
+    if (icon) icon.style.display = ph ? 'none' : '';
+    if (rm) rm.classList.toggle('hidden', !ph);
+  }
+  function voiceShrinkPhoto(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = reject;
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = reject;
+        img.onload = () => {
+          const S = 96;
+          const c = document.createElement('canvas');
+          c.width = S; c.height = S;
+          const g = c.getContext('2d');
+          const m = Math.min(img.width, img.height);
+          g.drawImage(img, (img.width - m) / 2, (img.height - m) / 2, m, m, 0, 0, S, S);
+          let q = 0.72, out = c.toDataURL('image/jpeg', q);
+          while (out.length > 16000 && q > 0.3) { q -= 0.12; out = c.toDataURL('image/jpeg', q); }
+          resolve(out);
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+  async function voiceOnPhotoPicked(e) {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    try {
+      const data = await voiceShrinkPhoto(f);
+      localStorage.setItem(VOICE_PHOTO_KEY, data);
+      voiceRenderLobbyPhoto();
+      voiceShareMyPhoto();
+      showToast('✅ ছবি সেভ হয়েছে');
+    } catch (_) {
+      showToast('ছবিটি নেওয়া যায়নি, অন্য ছবি দিন');
+    }
+  }
+  function voiceRemoveMyPhoto() {
+    try { localStorage.removeItem(VOICE_PHOTO_KEY); } catch (_) {}
+    voiceRenderLobbyPhoto();
+    voiceShareMyPhoto();
+  }
+  // মিটিং চলাকালীন ছবি বদলালে সবার কাছে পাঠানো
+  function voiceShareMyPhoto() {
+    if (!voice.joined || !voice.myId) return;
+    const ph = voiceMyPhoto();
+    if (voice.isHost) voiceHostSetPhoto(voice.myId, ph);
+    else voiceSendToHost({ type: 'photo', photo: ph });
+  }
+  function voiceHostSetPhoto(id, ph) {
+    ph = typeof ph === 'string' && ph.indexOf('data:image/') === 0 && ph.length < 30000 ? ph : '';
+    if (!voice.photos) voice.photos = {};
+    if (ph) voice.photos[id] = ph; else delete voice.photos[id];
+    const payload = { type: 'photos', photos: { [id]: ph } };
+    Object.entries(voice.conns).forEach(([cid, c]) => {
+      if (cid === id) return;
+      try { if (c.open) c.send(payload); } catch (_) {}
+    });
+    voiceRenderRoster();
+  }
+  function voicePhotoOf(id) {
+    if (id === voice.myId) return voiceMyPhoto();
+    return (voice.photos && voice.photos[id]) || '';
+  }
+
   function openVoiceRoom() {
     const backdrop = vEl('voice-room-backdrop');
     if (!backdrop) return;
@@ -2412,6 +2494,7 @@
     if (nameInput && !nameInput.value) {
       nameInput.value = localStorage.getItem(VOICE_NAME_KEY) || '';
     }
+    voiceRenderLobbyPhoto();
     if (!voice.joined) {
       voiceLobbyError('');
       voiceSetStatus('অডিও ভয়েস রুম');
@@ -2430,14 +2513,51 @@
     if (voice.joined) showToast('মিটিং চলছে — আবার "পাটওয়ারী সংসদ" বাটনে চাপলে ফিরে আসবেন');
   }
 
+  const VOICE_AUDIO_C = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 };
+  async function voicePermState(name) {
+    try {
+      if (!navigator.permissions || !navigator.permissions.query) return '';
+      const r = await navigator.permissions.query({ name });
+      return r && r.state ? r.state : '';
+    } catch (_) { return ''; }
+  }
+  // Join চাপলে একবারেই মাইক + ক্যামেরার অনুমতি নেওয়া হয় — "Allow" দিলে এই ফোনে স্থায়ীভাবে থাকবে
   async function voiceGetMic() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       throw new Error('nomedia');
     }
-    return navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-      video: false
-    });
+    try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (_) {}
+    const camState = await voicePermState('camera');
+    if (camState !== 'granted' && camState !== 'denied') {
+      try {
+        const both = await navigator.mediaDevices.getUserMedia({ audio: VOICE_AUDIO_C, video: true });
+        both.getVideoTracks().forEach((t) => { try { both.removeTrack(t); t.stop(); } catch (_) {} });
+        return both;
+      } catch (err) {
+        const n = err && err.name;
+        if (n !== 'NotFoundError' && n !== 'NotReadableError' && n !== 'OverconstrainedError' && n !== 'NotAllowedError') throw err;
+        // ক্যামেরা না থাকলে/না দিলে শুধু মাইক চাওয়া হবে
+      }
+    }
+    return navigator.mediaDevices.getUserMedia({ audio: VOICE_AUDIO_C, video: false });
+  }
+  function voiceInAppBrowser() {
+    const ua = navigator.userAgent || '';
+    return /FBAN|FBAV|FB_IAB|Messenger|Instagram|Line\/|; wv\)|IMO/i.test(ua);
+  }
+  async function voiceMicErrorText(err) {
+    if (voiceInAppBrowser()) {
+      return 'Facebook/Messenger-এর ভেতরের ব্রাউজারে মাইক কাজ করে না। উপরের ⋮ মেনু থেকে "Open in Chrome" চাপুন, অথবা ইনস্টল করা অ্যাপ থেকে খুলুন।';
+    }
+    if (!window.isSecureContext) return 'নিরাপদ লিংক (https) থেকে অ্যাপ খুলুন, তবেই মাইক কাজ করবে।';
+    const st = await voicePermState('microphone');
+    const name = err && err.name;
+    if (st === 'denied' || name === 'NotAllowedError' || name === 'SecurityError') {
+      return 'মাইকের অনুমতি বন্ধ করা আছে। ঠিক করতে: ঠিকানার পাশের 🔒 বা ⓘ চিহ্নে চাপুন → Permissions / অনুমতি → Microphone ও Camera "Allow" করুন। অ্যাপ হিসেবে ইনস্টল থাকলে: ফোনের Settings → Apps → পাটওয়ারী ফান্ড → Permissions → Microphone Allow। তারপর আবার Join চাপুন।';
+    }
+    if (name === 'NotFoundError') return 'এই ফোনে কোনো মাইক্রোফোন পাওয়া যায়নি।';
+    if (name === 'NotReadableError') return 'মাইক অন্য অ্যাপ (কল/রেকর্ডার) ব্যবহার করছে। সেটা বন্ধ করে আবার Join চাপুন।';
+    return 'মাইক্রোফোনের অনুমতি দরকার। পপআপ এলে "Allow" (অনুমতি দিন) চাপুন।';
   }
 
   function voiceReadName() {
@@ -2577,22 +2697,43 @@
   }
 
   async function voiceFlipCamera() {
-    if (!voice.camOn) return;
-    voice.camFacing = voice.camFacing === 'environment' ? 'user' : 'environment';
+    if (!voice.camOn || voice.flipping) return;
+    voice.flipping = true;
+    const want = voice.camFacing === 'environment' ? 'user' : 'environment';
+    const opts = (fm) => ({
+      video: { facingMode: fm, width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 12, max: 15 } },
+      audio: false
+    });
+    // অনেক ফোনে একসাথে দুই ক্যামেরা খোলা যায় না — আগেরটা বন্ধ করে নতুনটা খোলা হয়
+    const old = voice.camTrack;
+    if (old) { try { old.stop(); } catch (_) {} }
+    let track = null;
     try {
-      const s = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: voice.camFacing, width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 12, max: 15 } },
-        audio: false
-      });
-      const track = s.getVideoTracks()[0];
-      const old = voice.camTrack;
+      let s;
+      try { s = await navigator.mediaDevices.getUserMedia(opts({ exact: want })); }
+      catch (_) { s = await navigator.mediaDevices.getUserMedia(opts(want)); }
+      track = s.getVideoTracks()[0];
+      voice.camFacing = want;
+    } catch (_) {
+      try {
+        const s = await navigator.mediaDevices.getUserMedia(opts(voice.camFacing || 'user'));
+        track = s.getVideoTracks()[0];
+      } catch (__) {}
+      showToast('এই ফোনে ক্যামেরা ঘোরানো যায়নি');
+    }
+    if (track) {
       voice.camTrack = track;
       voiceSetVideoTrack(track);
-      if (old) { try { old.stop(); } catch (_) {} }
-      voiceRenderVideos();
-    } catch (_) {
-      voice.camFacing = voice.camFacing === 'environment' ? 'user' : 'environment';
+    } else {
+      voice.camTrack = null;
+      voice.camOn = false;
+      voiceSetVideoTrack(voice.placeholderVideo || null);
+      if (voice.isHost) voiceBroadcastRoster();
+      else voiceSendToHost({ type: 'state', micOn: voice.micOn, camOn: voice.camOn });
     }
+    voice.flipping = false;
+    voiceRenderVideos();
+    voiceUpdateControls();
   }
 
   function voiceSetVideoTrack(track) {
@@ -2656,6 +2797,7 @@
           flip.type = 'button';
           flip.className = 'voice-video-flip';
           flip.textContent = '🔄';
+          flip.setAttribute('aria-label', 'সামনের/পেছনের ক্যামেরা');
           flip.title = 'ক্যামেরা ঘোরান';
           flip.addEventListener('click', voiceFlipCamera);
           tile.appendChild(flip);
@@ -2664,8 +2806,9 @@
       if (grid.children[idx] !== tile) grid.insertBefore(tile, grid.children[idx] || null);
       const p = w.p;
       const av = tile.querySelector('.voice-tile-avatar');
-      av.textContent = (p.name || '?').trim().charAt(0) || '?';
-      av.style.background = voiceTileColor(w.id);
+      const ph = voicePhotoOf(w.id);
+      av.textContent = ph ? '' : ((p.name || '?').trim().charAt(0) || '?');
+      av.style.background = ph ? `${voiceTileColor(w.id)} url("${ph}") center/cover no-repeat` : voiceTileColor(w.id);
       tile.querySelector('.voice-video-name').textContent =
         (w.id === ctrlId ? '👑 ' : '') + (p.name || 'সদস্য') + (w.self ? ' (আপনি)' : '');
       tile.classList.toggle('has-video', w.hasVideo);
@@ -2759,15 +2902,16 @@
         ...voice.localStream.getAudioTracks(),
         ...(voice.placeholderVideo ? [voice.placeholderVideo] : [])
       ]);
-    } catch (_) {
+    } catch (err) {
       voiceSetLobbyBusy(false);
       voiceSetStatus('অডিও ভয়েস রুম');
-      voiceLobbyError('মাইক্রোফোনের অনুমতি দরকার। ব্রাউজারের সেটিংস থেকে মাইক Allow করুন।');
+      voiceLobbyError(await voiceMicErrorText(err));
       return;
     }
 
     voice.isHost = false;
     voice.myName = name;
+    voice.photos = {};
     voice.micOn = true;
     voice.locked = false;
     voice.handRaised = false;
@@ -2874,7 +3018,8 @@
       camOn: voice.camOn,
       rejoin: !!rejoin,
       seq: mine && typeof mine.seq === 'number' ? mine.seq : null,
-      ownerSecret
+      ownerSecret,
+      photo: voiceMyPhoto()
     };
   }
 
@@ -3091,6 +3236,7 @@
     const name = voice.roster[peerId] ? voice.roster[peerId].name : '';
     delete voice.conns[peerId];
     delete voice.roster[peerId];
+    if (voice.photos) delete voice.photos[peerId];
     if (voice.controllerId === peerId) {
       voice.controllerId = null;
       if (name) voiceAlert(`${name} (হোস্ট) বের হয়েছেন — যে কেউ 👑 চেপে হোস্ট হতে পারবেন`);
@@ -3126,6 +3272,12 @@
         voice.roster[id].locked = false;
       }
       conn.send({ type: 'welcome', locked: voice.roster[id].locked });
+      // ছবি: নতুন সদস্যকে সবার ছবি, বাকিদের নতুন সদস্যের ছবি
+      if (!voice.photos) voice.photos = {};
+      const myPh = voiceMyPhoto();
+      if (myPh) voice.photos[voice.myId] = myPh; else delete voice.photos[voice.myId];
+      try { conn.send({ type: 'photos', photos: voice.photos }); } catch (_) {}
+      voiceHostSetPhoto(id, msg.photo);
       if (!msg.rejoin) voiceAlert(`${voice.roster[id].name} মিটিংয়ে যুক্ত হয়েছেন`);
       voiceBroadcastRoster();
 
@@ -3136,6 +3288,8 @@
     } else if (msg.type === 'hand' && voice.roster[id]) {
       voice.roster[id].hand = !!msg.raised;
       voiceBroadcastRoster();
+    } else if (msg.type === 'photo' && voice.roster[id]) {
+      voiceHostSetPhoto(id, msg.photo);
     } else if (msg.type === 'ctl') {
       voiceExecCtl(id, msg.action, msg.target);
     }
@@ -3265,6 +3419,13 @@
       voice.controllerId = msg.controller || null;
       voiceUpdateControls();
       voiceSyncCalls();
+      voiceRenderRoster();
+    } else if (msg.type === 'photos') {
+      if (!voice.photos) voice.photos = {};
+      Object.entries(msg.photos || {}).forEach(([pid, ph]) => {
+        if (typeof ph === 'string' && ph.indexOf('data:image/') === 0 && ph.length < 30000) voice.photos[pid] = ph;
+        else delete voice.photos[pid];
+      });
       voiceRenderRoster();
     } else if (msg.type === 'handover') {
       voice.expectedHost = msg.newHostId || null;
@@ -3491,7 +3652,7 @@
         : '';
       return `
         <div class="voice-participant ${p.hand ? 'hand-up' : ''} ${isCtrl ? 'is-controller' : ''}" data-peer="${voiceEscape(id)}">
-          <div class="voice-p-avatar">${voiceEscape((p.name || '?').trim().charAt(0))}</div>
+          ${voicePhotoOf(id) ? `<div class="voice-p-avatar" style="background:url('${voicePhotoOf(id)}') center/cover no-repeat"></div>` : `<div class="voice-p-avatar">${voiceEscape((p.name || '?').trim().charAt(0))}</div>`}
           <div class="voice-p-info">
             <div class="voice-p-name">${voiceEscape(p.name)}${me} ${crown}${p.hand ? ' <span class="voice-hand-tag">✋</span>' : ''} <span class="voice-speak-ind" title="কথা বলছেন">🎙️</span></div>
             <div class="voice-p-state">${p.hand ? '✋ কথা বলতে চাইছেন · ' : ''}${p.locked ? '🔒 হোস্ট মিউট' : (speaking ? '🎙️ মাইক চালু' : '🔇 মাইক বন্ধ')}${p.camOn ? ' · 📹' : ''}${link}</div>
@@ -3551,6 +3712,7 @@
     voice.conns = {};
     voice.calls = {};
     voice.roster = {};
+    voice.photos = {};
     voice.linkState = {};
     voice.localStream = null;
     voice.joined = false;
@@ -3589,6 +3751,9 @@
     bindEvent('voice-people-btn', 'click', () => voiceTogglePeople());
     bindEvent('voice-people-close', 'click', () => voiceTogglePeople(false));
     bindEvent('voice-join-btn', 'click', () => voiceStart(false));
+    bindEvent('voice-lobby-photo', 'click', () => { const i = vEl('voice-lobby-photo-input'); if (i) i.click(); });
+    bindEvent('voice-lobby-photo-input', 'change', voiceOnPhotoPicked);
+    bindEvent('voice-lobby-photo-remove', 'click', voiceRemoveMyPhoto);
     bindEvent('voice-mic-btn', 'click', voiceToggleMic);
     bindEvent('voice-speaker-btn', 'click', voiceToggleSpeaker);
     bindEvent('voice-hand-btn', 'click', voiceToggleHand);

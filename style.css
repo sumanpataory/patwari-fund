@@ -2177,3 +2177,18 @@ body.install-banner-visible .login-screen {
   border: 2px solid #fff; background: var(--expense-red); color: #fff;
   font-size: 10px; font-weight: 800; cursor: pointer; font-family: inherit; line-height: 1; padding: 0;
 }
+
+/* v13: মিটিংয়ের নিজের ছবি */
+.voice-lobby-photo { position: relative; cursor: pointer; background-size: cover; background-position: center; }
+.voice-lobby-photo.has-photo { font-size: 0; }
+.voice-lobby-photo-cam {
+  position: absolute; right: -4px; bottom: -4px; width: 26px; height: 26px; border-radius: 50%;
+  background: var(--harvest-gold); color: #fff; font-size: 13px;
+  display: flex; align-items: center; justify-content: center; border: 2px solid #fff;
+}
+.voice-lobby-photo-remove {
+  border: none; background: none; color: var(--text-muted); font-size: 12px; cursor: pointer; margin-top: -4px;
+}
+.voice-room-backdrop.in-meet .voice-video-tile.self.has-video .voice-video-flip {
+  width: 42px; height: 42px; font-size: 20px; box-shadow: 0 2px 6px rgba(0,0,0,.35); z-index: 3;
+}
