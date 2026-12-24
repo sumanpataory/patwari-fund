@@ -2060,6 +2060,22 @@
     document.body.classList.remove('install-banner-visible');
   }
 
+  // Wait briefly for Chrome's beforeinstallprompt (it can arrive a little late)
+  function waitForInstallPrompt(timeoutMs) {
+    return new Promise((resolve) => {
+      const existing = deferredPrompt || window.__deferredInstallPrompt;
+      if (existing) return resolve(existing);
+      const started = Date.now();
+      const timer = setInterval(() => {
+        const p = deferredPrompt || window.__deferredInstallPrompt;
+        if (p || Date.now() - started >= timeoutMs) {
+          clearInterval(timer);
+          resolve(p || null);
+        }
+      }, 150);
+    });
+  }
+
   async function triggerNativeInstall() {
     // If inside imo or another Android in-app WebView, open directly in Google Chrome
     if (isAndroidDevice() && isInAppBrowser()) {
@@ -2067,25 +2083,31 @@
       return;
     }
 
-    const promptEvent = deferredPrompt || window.__deferredInstallPrompt;
+    // Keep within the click's user-activation window (~5s)
+    const promptEvent = await waitForInstallPrompt(2500);
     if (promptEvent) {
       try {
-        promptEvent.prompt();
+        await promptEvent.prompt();
         const choiceResult = await promptEvent.userChoice;
         if (choiceResult && choiceResult.outcome === 'accepted') {
           state.appInstalledNow = true;
           hideInstallBanner();
         }
+      } catch (_) {
+      } finally {
+        // A prompt event can be used only once
         deferredPrompt = null;
         window.__deferredInstallPrompt = null;
-      } catch (_) {}
+      }
       return;
     }
 
     if (isIosDevice()) {
       showToast("নিচের Share আইকনে ক্লিক করে 'Add to Home Screen' সিলেক্ট করুন");
+    } else if (isAndroidDevice()) {
+      showToast("Chrome-এর উপরের ⋮ মেনু থেকে 'অ্যাপ ইনস্টল করুন' বা 'Add to Home screen' চাপুন");
     } else {
-      showToast('ইনস্টল প্রম্পট প্রস্তুত হচ্ছে, অনুগ্রহ করে কয়েক সেকেন্ড পর আবার চাপুন');
+      showToast("ব্রাউজারের অ্যাড্রেস বারের ইনস্টল আইকন বা ⋮ মেনু থেকে 'Install' চাপুন");
     }
   }
 
@@ -2112,7 +2134,11 @@
     }).catch(() => {});
 
     let refreshing = false;
+    // Only reload when an OLD worker is replaced (an update), not on the very first install.
+    // Reloading on first visit was resetting Chrome's install-eligibility timer.
+    const hadController = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController && !state.swWaitingWorker) return;
       if (refreshing) return;
       refreshing = true;
       window.location.reload();
