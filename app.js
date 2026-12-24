@@ -2106,6 +2106,15 @@
   const VOICE_ROOM_ID = 'patwari-lillahi-fund-sangsad-room-v1';
   const VOICE_NAME_KEY = 'patwari_voice_name';
   const VOICE_PHOTO_KEY = 'patwari_voice_photo';
+  // ====== নিজের ফ্রি TURN সার্ভার (Metered.ca) ======
+  // metered.ca-তে ফ্রি অ্যাকাউন্ট খুলে নিচের দুটো জায়গা পূরণ করুন, তাহলে মোবাইল ডেটাতেও সবার কথা শোনা যাবে
+  const METERED_APP_NAME = '';   // যেমন: 'patwarifund'  (patwarifund.metered.live হলে)
+  const METERED_API_KEY = '';    // Metered ড্যাশবোর্ডের TURN Credentials-এর API Key
+  // ====== ExpressTURN (ফ্রি, মাসে ১০০০ GB) ======
+  // expressturn.com-এ ফ্রি অ্যাকাউন্ট খুলে Dashboard থেকে Server, Username, Password এখানে বসান
+  const EXPRESS_TURN_SERVER = '';   // যেমন: 'relay1.expressturn.com'  (শুধু নাম, পোর্ট ছাড়া)
+  const EXPRESS_TURN_USER = '';
+  const EXPRESS_TURN_PASS = '';
   const VOICE_ICE = {
     iceServers: [
       { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun2.l.google.com:19302', 'stun:global.stun.twilio.com:3478'] },
@@ -2115,6 +2124,14 @@
       { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
     ]
   };
+  if (EXPRESS_TURN_SERVER && EXPRESS_TURN_USER && EXPRESS_TURN_PASS) {
+    const host = EXPRESS_TURN_SERVER.replace(/^turns?:/, '').replace(/:\d+.*$/, '');
+    VOICE_ICE.iceServers.splice(1, 0, {
+      urls: [`turn:${host}:3478`, `turn:${host}:3478?transport=tcp`],
+      username: EXPRESS_TURN_USER,
+      credential: EXPRESS_TURN_PASS
+    });
+  }
 
   const voice = {
     peer: null,
@@ -2129,6 +2146,11 @@
     hostConn: null,       // সদস্যের কাছে: হোস্টের সাথে কানেকশন
     conns: {},            // হোস্টের কাছে: peerId -> DataConnection
     calls: {},            // peerId -> MediaConnection
+    relayCalls: {},       // সদস্যের কাছে: peerId -> কো-অর্ডিনেটরের মাধ্যমে আসা অডিও কল
+    relays: {},           // কো-অর্ডিনেটরের কাছে: 'to|of' -> রিলে কল
+    relayAsked: {},
+    linkMap: {},          // কো-অর্ডিনেটরের কাছে: কে কার সাথে সরাসরি সংযুক্ত
+    relayLoad: {},
     roster: {},           // peerId -> { name, isHost, micOn, locked, hand }
     joined: false,
     alertTimer: null,
@@ -2203,7 +2225,11 @@
   }
 
   function voiceSetLink(id, st) {
+    // সরাসরি সংযোগ না হলেও রিলে দিয়ে কথা আসলে "রিলে" দেখাবে
+    if (st !== 'ok' && voice.relayCalls && voice.relayCalls[id] && voice.relayCalls[id]._live) st = 'relay';
+    const was = voice.linkState[id];
     voice.linkState[id] = st;
+    if ((was === 'ok') !== (st === 'ok')) voiceReportLinks();
     voiceRenderRoster();
   }
 
@@ -2903,6 +2929,31 @@
     voice.localStream.getAudioTracks().forEach((t) => { t.enabled = enabled; });
   }
 
+  // Metered থেকে TURN সার্ভার আনা (একবার আনলে ১ ঘণ্টা ক্যাশে থাকে)
+  async function voiceLoadTurn() {
+    if (!METERED_APP_NAME || !METERED_API_KEY) return;
+    const CK = 'patwari_turn_cache';
+    try {
+      const c = JSON.parse(localStorage.getItem(CK) || 'null');
+      if (c && c.t > Date.now() - 3600000 && Array.isArray(c.s) && c.s.length) {
+        VOICE_ICE.iceServers = VOICE_ICE.iceServers.slice(0, 1).concat(c.s);
+        return;
+      }
+    } catch (_) {}
+    try {
+      const ctrl = window.AbortController ? new AbortController() : null;
+      const tm = setTimeout(() => { try { ctrl && ctrl.abort(); } catch (_) {} }, 6000);
+      const r = await fetch(`https://${METERED_APP_NAME}.metered.live/api/v1/turn/credentials?apiKey=${encodeURIComponent(METERED_API_KEY)}`,
+        ctrl ? { signal: ctrl.signal } : undefined);
+      clearTimeout(tm);
+      const list = await r.json();
+      if (Array.isArray(list) && list.length) {
+        VOICE_ICE.iceServers = VOICE_ICE.iceServers.slice(0, 1).concat(list);
+        try { localStorage.setItem(CK, JSON.stringify({ t: Date.now(), s: list })); } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
   async function voiceStart(asHost) {
     if (typeof window.Peer !== 'function') {
       voiceLobbyError('ভয়েস সার্ভিস লোড হয়নি। ইন্টারনেট চেক করে পেজ রিফ্রেশ করুন।');
@@ -2946,6 +2997,7 @@
 
     voice.leaving = false;
     voice.expectedHost = null;
+    await voiceLoadTurn();
     const peer = new window.Peer({ config: VOICE_ICE, debug: 0 });
     voice.peer = peer;
 
@@ -2959,6 +3011,7 @@
     peer.on('connection', (conn) => { try { conn.close(); } catch (_) {} });
 
     peer.on('call', (call) => {
+      if (call.metadata && call.metadata.relayOf) { voiceWireRelayCall(call); return; }
       call.answer(voice.sendStream || voice.localStream, VOICE_CALL_OPTS);
       voiceWireCall(call);
     });
@@ -3189,6 +3242,7 @@
     voiceApplyMicTrack();
     voiceEnterRoom();
     voiceBroadcastRoster();
+    voice.linkMap = {}; voice.relayLoad = {};
     if (!voice.controllerId) voiceAlert('মিটিং চলছে — হোস্ট নেই, যে কেউ নিজের নামের পাশে 👑 চেপে হোস্ট হতে পারবেন');
   }
 
@@ -3262,6 +3316,9 @@
     delete voice.conns[peerId];
     delete voice.roster[peerId];
     if (voice.photos) delete voice.photos[peerId];
+    voiceHostDropRelaysOf(peerId);
+    delete voice.linkMap[peerId];
+    delete voice.relayLoad[peerId];
     if (voice.controllerId === peerId) {
       voice.controllerId = null;
       if (name) voiceAlert(`${name} (হোস্ট) বের হয়েছেন — যে কেউ 👑 চেপে হোস্ট হতে পারবেন`);
@@ -3313,6 +3370,10 @@
     } else if (msg.type === 'hand' && voice.roster[id]) {
       voice.roster[id].hand = !!msg.raised;
       voiceBroadcastRoster();
+    } else if (msg.type === 'links' && voice.roster[id]) {
+      voice.linkMap[id] = Array.isArray(msg.ok) ? msg.ok.map(String).slice(0, 60) : [];
+    } else if (msg.type === 'relayReq' && voice.roster[id] && msg.peer) {
+      voiceHostRelay(id, String(msg.peer));
     } else if (msg.type === 'photo' && voice.roster[id]) {
       voiceHostSetPhoto(id, msg.photo);
     } else if (msg.type === 'ctl') {
@@ -3438,13 +3499,21 @@
     if (msg.type === 'welcome') {
       voice.locked = !!msg.locked;
       voiceEnterRoom();
+      voiceReportLinks();
     } else if (msg.type === 'roster') {
       voiceCheckHandAlerts(voice.roster, msg.roster || {}, msg.controller || null);
       voice.roster = msg.roster || {};
       voice.controllerId = msg.controller || null;
       voiceUpdateControls();
       voiceSyncCalls();
+      Object.keys(voice.relayCalls).forEach((pid) => { if (!voice.roster[pid]) voiceCloseRelay(pid); });
+      Object.keys(voice.relays).forEach((key) => {
+        const [to, of] = key.split('|');
+        if (!voice.roster[to] || !voice.roster[of]) { const c = voice.relays[key]; delete voice.relays[key]; try { c.close(); } catch (_) {} }
+      });
       voiceRenderRoster();
+    } else if (msg.type === 'doRelay' && Array.isArray(msg.pairs)) {
+      msg.pairs.forEach((pr) => { if (Array.isArray(pr)) voiceRelayOne(String(pr[0]), String(pr[1]), 0); });
     } else if (msg.type === 'photos') {
       if (!voice.photos) voice.photos = {};
       Object.entries(msg.photos || {}).forEach(([pid, ph]) => {
@@ -3515,13 +3584,17 @@
         pc.addEventListener('iceconnectionstatechange', () => {
           if (voice.calls[id] !== call) return;
           const s = pc.iceConnectionState;
-          if (s === 'failed') voiceSetLink(id, 'failed');
+          if (s === 'failed') { voiceSetLink(id, 'failed'); voiceRequestRelay(id); }
           else if ((s === 'connected' || s === 'completed') && voice.linkState[id] === 'failed') voiceSetLink(id, 'ok');
         });
       }
     } catch (_) {}
+    setTimeout(() => {
+      if (voice.joined && voice.calls[id] === call && voice.linkState[id] !== 'ok') voiceRequestRelay(id);
+    }, 6000);
     call.on('stream', (remote) => {
       if (voice.calls[id] !== call) return;
+      if (voice.relayCalls[id]) voiceCloseRelay(id);   // সরাসরি সংযোগ হয়ে গেছে — রিলে লাগবে না
       voiceSetLink(id, 'ok');
       const pool = vEl('voice-audio-pool');
       if (!pool) return;
@@ -3553,6 +3626,139 @@
     // পুরোনো (বদলে যাওয়া) কল বন্ধ হলে নতুন কলের অডিও যেন মুছে না যায়
     call.on('close', () => { if (voice.calls[id] === call) voiceDropCall(id); });
     call.on('error', () => { if (voice.calls[id] === call) voiceDropCall(id); });
+  }
+
+  // ==================== কো-অর্ডিনেটরের মাধ্যমে অডিও রিলে ====================
+  // দুই সদস্যের ফোনে সরাসরি সংযোগ না হলে, কো-অর্ডিনেটরের ফোন একজনের কথা অন্যজনকে পাঠিয়ে দেয় (কোনো সার্ভার লাগে না)
+  // কার সাথে সরাসরি সংযোগ আছে, কো-অর্ডিনেটরকে জানানো (যাতে যে কাউকে রিলে বানানো যায়)
+  function voiceOkLinks() {
+    return Object.keys(voice.linkState).filter((pid) => voice.linkState[pid] === 'ok');
+  }
+  function voiceReportLinks() {
+    if (!voice.joined) return;
+    clearTimeout(voice._linkRepT);
+    voice._linkRepT = setTimeout(() => {
+      if (voice.isHost) voice.linkMap[voice.myId] = voiceOkLinks();
+      else voiceSendToHost({ type: 'links', ok: voiceOkLinks() });
+    }, 400);
+  }
+  function voiceHasLink(x, y) {
+    if (x === voice.myId) return voice.linkState[y] === 'ok';
+    const l = voice.linkMap[x];
+    return !!(l && l.indexOf(y) >= 0);
+  }
+
+  function voiceRequestRelay(id) {
+    if (!voice.joined || id === voice.myId || !voice.roster[id]) return;
+    if (voice.relayCalls[id]) return;
+    const now = Date.now();
+    if (voice.relayAsked[id] && now - voice.relayAsked[id] < 10000) return;
+    voice.relayAsked[id] = now;
+    if (voice.isHost) voiceHostRelay(voice.myId, id);
+    else voiceSendToHost({ type: 'relayReq', peer: id });
+  }
+
+  // a আর b-এর সংযোগ নেই: দুজনের সাথেই সংযুক্ত এমন যে কাউকে (সবচেয়ে কম ব্যস্ত) রিলে বানানো হয়
+  function voiceHostRelay(a, b, attempt) {
+    attempt = attempt || 0;
+    if (!voice.isHost || !voice.roster[a] || !voice.roster[b] || a === b) return;
+    voice.linkMap[voice.myId] = voiceOkLinks();
+    const cands = Object.keys(voice.roster)
+      .filter((r) => r !== a && r !== b && voiceHasLink(r, a) && voiceHasLink(r, b))
+      .sort((x, y) => (voice.relayLoad[x] || 0) - (voice.relayLoad[y] || 0));
+    const r = cands[0];
+    if (!r) {
+      // এখনো কারো সাথে দুজনের সংযোগ হয়নি — একটু পরে আবার দেখা
+      if (attempt < 8) setTimeout(() => voiceHostRelay(a, b, attempt + 1), 2500);
+      return;
+    }
+    voice.relayLoad[r] = (voice.relayLoad[r] || 0) + 1;
+    if (r === voice.myId) {
+      voiceRelayOne(a, b, 0);
+      voiceRelayOne(b, a, 0);
+    } else {
+      const c = voice.conns[r];
+      try { if (c && c.open) c.send({ type: 'doRelay', pairs: [[a, b], [b, a]] }); } catch (_) {}
+    }
+  }
+
+  function voiceRelayOne(to, of, attempt) {
+    if (!voice.joined || to === voice.myId || of === voice.myId) return;
+    if (!voice.roster[to] || !voice.roster[of]) return;
+    const key = to + '|' + of;
+    if (voice.relays[key]) return;
+    const rs = voice.remoteStreams[of];
+    const tracks = rs ? rs.getAudioTracks() : [];
+    if (!tracks.length) {
+      if (attempt < 6) setTimeout(() => voiceRelayOne(to, of, attempt + 1), 3000);
+      return;
+    }
+    try {
+      const call = voice.peer.call(to, new MediaStream(tracks),
+        Object.assign({}, VOICE_CALL_OPTS, { metadata: { relayOf: of } }));
+      if (!call) return;
+      voice.relays[key] = call;
+      const done = () => { if (voice.relays[key] === call) delete voice.relays[key]; };
+      call.on('close', done);
+      call.on('error', done);
+    } catch (_) {}
+  }
+
+  function voiceHostDropRelaysOf(peerId) {
+    Object.keys(voice.relays || {}).forEach((key) => {
+      const [to, of] = key.split('|');
+      if (to === peerId || of === peerId) {
+        const c = voice.relays[key];
+        delete voice.relays[key];
+        try { c.close(); } catch (_) {}
+      }
+    });
+  }
+
+  function voiceWireRelayCall(call) {
+    const of = call.metadata.relayOf;
+    if (!voice.joined || of === voice.myId || voice.linkState[of] === 'ok') { try { call.close(); } catch (_) {} return; }
+    if (voice.relayCalls[of] && voice.relayCalls[of] !== call) voiceCloseRelay(of);
+    voice.relayCalls[of] = call;
+    try { call.answer(undefined, VOICE_CALL_OPTS); } catch (_) { try { call.answer(); } catch (__) {} }
+    call.on('stream', (remote) => {
+      if (voice.relayCalls[of] !== call) return;
+      if (voice.linkState[of] === 'ok') { voiceCloseRelay(of); return; }
+      const pool = vEl('voice-audio-pool');
+      if (!pool) return;
+      let audio = document.getElementById('voice-relay-' + of);
+      if (!audio) {
+        audio = document.createElement('audio');
+        audio.id = 'voice-relay-' + of;
+        audio.autoplay = true;
+        audio.setAttribute('playsinline', 'true');
+        pool.appendChild(audio);
+      }
+      audio.srcObject = remote;
+      audio.muted = !voice.speakerOn;
+      audio.volume = 1;
+      call._live = true;
+      voiceAttachMeter(of, remote);
+      voiceSetLink(of, 'relay');
+      const p = audio.play();
+      if (p && p.catch) p.catch(() => voiceShowTapToHear());
+    });
+    const done = () => { if (voice.relayCalls[of] === call) voiceCloseRelay(of); };
+    call.on('close', done);
+    call.on('error', done);
+  }
+
+  function voiceCloseRelay(of) {
+    const call = voice.relayCalls[of];
+    delete voice.relayCalls[of];
+    if (call) { call._live = false; try { call.close(); } catch (_) {} }
+    const audio = document.getElementById('voice-relay-' + of);
+    if (audio) { audio.srcObject = null; audio.remove(); }
+    if (voice.linkState[of] === 'relay') { voice.linkState[of] = 'failed'; voiceRenderRoster(); }
+    // রিলে বন্ধ হয়ে গেলে (রিলে-কারী চলে গেলে) অন্য কাউকে দিয়ে আবার চেষ্টা
+    setTimeout(() => {
+      if (voice.joined && voice.roster[of] && voice.linkState[of] !== 'ok' && !voice.relayCalls[of]) voiceRequestRelay(of);
+    }, 1500);
   }
 
   function voiceDropCall(id) {
@@ -3657,7 +3863,7 @@
       const speaking = p.micOn && !p.locked;
       const me = isMe ? ' (আপনি)' : '';
       const ls = voice.linkState[id];
-      const link = isMe ? '' : (ls === 'ok' ? ' · 🔗 অডিও সংযুক্ত' : (ls === 'failed' ? ' · ❌ সংযোগ ব্যর্থ' : ' · ⏳ সংযোগ হচ্ছে'));
+      const link = isMe ? '' : (ls === 'ok' ? ' · 🔗 অডিও সংযুক্ত' : ls === 'relay' ? ' · 🔁 রিলে দিয়ে সংযুক্ত' : (ls === 'failed' ? ' · ❌ সংযোগ ব্যর্থ' : ' · ⏳ সংযোগ হচ্ছে'));
       // 👑 আইকন সবার নামের পাশে: নিজের আইকনে চাপলে হোস্ট হবেন (হোস্ট না থাকলে), আবার চাপলে ছেড়ে দেবেন
       let crown;
       if (isCtrl) {
@@ -3724,6 +3930,13 @@
     voice.handingOver = false;
     voice.pendingOwnerTakeover = false;
     Object.keys(voice.calls).forEach(voiceDropCall);
+    Object.keys(voice.relayCalls || {}).forEach(voiceCloseRelay);
+    Object.values(voice.relays || {}).forEach((c) => { try { c.close(); } catch (_) {} });
+    voice.relays = {};
+    voice.relayCalls = {};
+    voice.relayAsked = {};
+    voice.linkMap = {};
+    voice.relayLoad = {};
     Object.values(voice.conns).forEach((c) => { try { c.close(); } catch (_) {} });
     try { if (voice.hostConn) voice.hostConn.close(); } catch (_) {}
     if (voice.localStream) {
