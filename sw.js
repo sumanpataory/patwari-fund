@@ -1,4 +1,4 @@
-const CACHE_NAME = 'patwari-fund-pwa-v1.6.1';
+const CACHE_NAME = 'patwari-fund-pwa-v1.7.0';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -7,13 +7,18 @@ const SHELL_ASSETS = [
   './manifest.json',
   './icons/icon-192.png',
   './icons/icon-512.png',
-  './icons/apple-touch-icon.png'
+  './icons/apple-touch-icon.png',
+  './icons/maskable-192.png',
+  './icons/maskable-512.png'
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(SHELL_ASSETS).catch(() => Promise.resolve());
+      // Cache each file separately so one failed file doesn't leave the whole cache empty
+      return Promise.all(
+        SHELL_ASSETS.map((asset) => cache.add(asset).catch(() => null))
+      );
     })
   );
   self.skipWaiting();
@@ -37,11 +42,13 @@ self.addEventListener('message', (event) => {
   }
 });
 
+// Network First strategy for same-origin app files; never cache Google Apps Script calls
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
+  // Let Apps Script API and external origins bypass the SW cache completely
   if (
     url.origin !== self.location.origin ||
     url.hostname.includes('script.google.com') ||
@@ -51,7 +58,7 @@ self.addEventListener('fetch', (event) => {
   }
 
   event.respondWith(
-    fetch(req, { cache: 'no-cache' })
+    (req.mode === 'navigate' ? fetch(req) : fetch(req, { cache: 'no-cache' }))
       .then((networkResponse) => {
         if (networkResponse && networkResponse.status === 200) {
           const responseClone = networkResponse.clone();
@@ -65,7 +72,7 @@ self.addEventListener('fetch', (event) => {
         return caches.match(req).then((cached) => {
           if (cached) return cached;
           if (req.mode === 'navigate') {
-            return caches.match('./index.html');
+            return caches.match('./index.html').then((page) => page || caches.match('./'));
           }
           return new Response('Offline', { status: 503, statusText: 'Offline' });
         });

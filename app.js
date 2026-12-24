@@ -3,7 +3,7 @@
 
   const API_URL = 'https://script.google.com/macros/s/AKfycbxrmeawm6xM6ka5gCwywfA_n7vkGLFGTV3tyyQwehVTrQz3XaFHtsihzdfao29DqkXy/exec';
   const BKASH_NUMBER = '01677957361';
-  const VOICE_HOST_PEER_ID = 'patwari-sangsad-host-room-2026';
+  const JITSI_MEET_URL = 'https://meet.jit.si/PatwariSangsad2026#config.prejoinPageEnabled=false&config.startWithAudioMuted=false';
   const USER_CODE = 'PBB';
   const ADMIN_CODE = 'admin';
   const POLL_INTERVAL_MS = 25000;
@@ -24,6 +24,46 @@
   const BENGALI_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
 
   // ==================== STATE ====================
+  // ---- Persistent login (stays logged in until the user presses Logout) ----
+  const LOGIN_COOKIE = 'patwari_login';
+  function readLoginCookie() {
+    try {
+      const m = document.cookie.match(new RegExp('(?:^|; )' + LOGIN_COOKIE + '=([^;]*)'));
+      return m ? decodeURIComponent(m[1]) : '';
+    } catch (_) { return ''; }
+  }
+  function writeLoginCookie(role) {
+    try {
+      const path = window.location.pathname.replace(/[^/]*$/, '') || '/';
+      if (role) {
+        document.cookie = LOGIN_COOKIE + '=' + encodeURIComponent(role) +
+          '; max-age=' + (60 * 60 * 24 * 3650) + '; path=' + path + '; SameSite=Lax; Secure';
+      } else {
+        document.cookie = LOGIN_COOKIE + '=; max-age=0; path=' + path + '; SameSite=Lax; Secure';
+      }
+    } catch (_) {}
+  }
+  function requestPersistentStorage() {
+    try {
+      if (navigator.storage && navigator.storage.persist) {
+        navigator.storage.persisted().then((p) => { if (!p) navigator.storage.persist(); }).catch(() => {});
+      }
+    } catch (_) {}
+  }
+  (function restoreLogin() {
+    try {
+      const lsLogged = localStorage.getItem(STORAGE.IS_LOGGED_IN);
+      const cookieRole = readLoginCookie();
+      if (lsLogged !== 'true' && lsLogged !== 'false' && (cookieRole === 'admin' || cookieRole === 'user')) {
+        // localStorage was cleared by the browser but the user never logged out -> restore
+        localStorage.setItem(STORAGE.IS_LOGGED_IN, 'true');
+        localStorage.setItem(STORAGE.USER_ROLE, cookieRole);
+      } else if (lsLogged === 'true' && !cookieRole) {
+        writeLoginCookie(localStorage.getItem(STORAGE.USER_ROLE) || 'user');
+      }
+    } catch (_) {}
+  })();
+
   const state = {
     isLoggedIn: localStorage.getItem(STORAGE.IS_LOGGED_IN) === 'true',
     userRole: localStorage.getItem(STORAGE.USER_ROLE) || 'user',
@@ -45,6 +85,7 @@
     filterDate: ''
   };
 
+  // Capture beforeinstallprompt immediately when script loads (and read any early head-captured event)
   let deferredPrompt = window.__deferredInstallPrompt || null;
 
   window.__onBeforeInstallPromptReady = (e) => {
@@ -137,11 +178,13 @@
     const cleaned = String(rawDate || '').trim();
     if (!cleaned) return null;
 
+    // ISO 8601 or YYYY-MM-DD
     if (cleaned.includes('T') || /^\d{4}-\d{1,2}-\d{1,2}/.test(cleaned)) {
       let day, month, year;
       if (cleaned.includes('T')) {
         const dt = new Date(cleaned);
         if (!isNaN(dt.getTime())) {
+          // Shift to Asia/Dhaka (+06:00)
           const dhakaMs = dt.getTime() + 6 * 3600 * 1000;
           const dhakaDt = new Date(dhakaMs);
           day = dhakaDt.getUTCDate();
@@ -166,6 +209,7 @@
       }
     }
 
+    // DD/MM/YYYY or DD-MM-YYYY
     const slashParts = cleaned.replace(/-/g, '/').split('/');
     if (slashParts.length === 3) {
       const d = parseInt(slashParts[0], 10);
@@ -179,6 +223,7 @@
         return { day: d, month: m, year: y };
       }
     }
+
     return null;
   }
 
@@ -194,6 +239,7 @@
     return clean || '-';
   }
 
+  // Collection cycle red signal: 25th of month to 5th of next month (own deposits only)
   function isMemberDue(memberId, donations) {
     const now = new Date();
     const day = now.getDate();
@@ -226,8 +272,12 @@
       const parts = extractDateParts(d.date, d.month);
       if (parts) {
         const donDate = new Date(parts.year, parts.month - 1, parts.day, 12, 0, 0);
-        if (donDate >= windowStart && donDate <= windowEnd) return true;
-        if (parts.year === cycleYear && parts.month === cycleMonthNum && parts.day > 5) return true;
+        if (donDate >= windowStart && donDate <= windowEnd) {
+          return true;
+        }
+        if (parts.year === cycleYear && parts.month === cycleMonthNum && parts.day > 5) {
+          return true;
+        }
         return false;
       }
       const parsedMonth = parseMonthNumber(d.month);
@@ -236,6 +286,7 @@
     });
   }
 
+  // Case-insensitive + alias helper
   function findField(obj, keys) {
     if (!obj || typeof obj !== 'object') return undefined;
     for (const k of keys) {
@@ -360,6 +411,7 @@
       }
     });
 
+    // Reconcile member totals from own + outsource donations
     const memberTotals = {};
     donations.forEach((d) => {
       if (!d.memberId) return;
@@ -394,7 +446,9 @@
     try {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (!Ctx) return;
-      if (!state.audioCtx) state.audioCtx = new Ctx();
+      if (!state.audioCtx) {
+        state.audioCtx = new Ctx();
+      }
       if (state.audioCtx.state === 'suspended') {
         state.audioCtx.resume().catch(() => {});
       }
@@ -407,9 +461,12 @@
       if (!Ctx) return;
       if (!state.audioCtx) state.audioCtx = new Ctx();
       const ctx = state.audioCtx;
-      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
       const now = ctx.currentTime;
 
+      // Two-note pleasant chime
       const playNote = (freq, startOffset, duration) => {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
@@ -466,7 +523,7 @@
     openNotificationPopupModal(notif);
   }
 
-  // ==================== UI FEEDBACK ====================
+  // ==================== UI FEEDBACK (TOAST & SYNC) ====================
   let toastTimeout = null;
   function showToast(msg) {
     const container = document.getElementById('toast-container');
@@ -475,7 +532,9 @@
     textEl.textContent = msg;
     container.classList.remove('hidden');
     clearTimeout(toastTimeout);
-    toastTimeout = setTimeout(() => container.classList.add('hidden'), 3200);
+    toastTimeout = setTimeout(() => {
+      container.classList.add('hidden');
+    }, 3200);
   }
 
   function setSyncing(active, text = 'গুগল শিটে সিঙ্ক হচ্ছে...') {
@@ -484,8 +543,11 @@
     const bannerText = document.getElementById('sync-banner-text');
     if (!banner || !bannerText) return;
     bannerText.textContent = text;
-    if (active) banner.classList.remove('hidden');
-    else banner.classList.add('hidden');
+    if (active) {
+      banner.classList.remove('hidden');
+    } else {
+      banner.classList.add('hidden');
+    }
   }
 
   function setLoading(active) {
@@ -505,7 +567,9 @@
       const res = await fetch(url, { method: 'GET', cache: 'no-store' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
-      if (json.status === 'error') throw new Error(json.message || 'সার্ভার থেকে ত্রুটি পাওয়া গেছে');
+      if (json.status === 'error') {
+        throw new Error(json.message || 'সার্ভার থেকে ত্রুটি পাওয়া গেছে');
+      }
 
       const parsed = parseAppData(json);
       state.members = parsed.members;
@@ -521,9 +585,14 @@
       });
 
       renderDashboard();
-      if (parsed.notification) triggerNotificationAndTone(parsed.notification);
+
+      if (parsed.notification) {
+        triggerNotificationAndTone(parsed.notification);
+      }
     } catch (err) {
-      if (!silent) showToast(`তথ্য লোড করতে সমস্যা: ${err.message || 'ইন্টারনেট সংযোগ দেখুন'}`);
+      if (!silent) {
+        showToast(`তথ্য লোড করতে সমস্যা: ${err.message || 'ইন্টারনেট সংযোগ দেখুন'}`);
+      }
     } finally {
       if (!silent) setLoading(false);
     }
@@ -532,6 +601,7 @@
   async function postAction(payload, syncLabel = 'গুগল শিটে সংরক্ষণ হচ্ছে...') {
     setSyncing(true, syncLabel);
     try {
+      // text/plain avoids CORS preflight OPTIONS on Google Apps Script
       const res = await fetch(API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -540,10 +610,15 @@
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
-      if (json && json.status === 'error') throw new Error(json.message || 'অপারেশন ব্যর্থ হয়েছে');
+      if (json && json.status === 'error') {
+        throw new Error(json.message || 'অপারেশন ব্যর্থ হয়েছে');
+      }
       setSyncing(false);
       showToast((json && json.message) || 'সফলভাবে সম্পন্ন হয়েছে');
-      setTimeout(() => fetchData(true), 500);
+
+      setTimeout(() => {
+        fetchData(true);
+      }, 500);
       return json;
     } catch (err) {
       setSyncing(false);
@@ -593,6 +668,8 @@
 
     localStorage.setItem(STORAGE.IS_LOGGED_IN, 'true');
     localStorage.setItem(STORAGE.USER_ROLE, state.userRole);
+    writeLoginCookie(state.userRole);
+    requestPersistentStorage();
     if (errorEl) errorEl.classList.add('hidden');
 
     requestNotificationPermissionOnce();
@@ -603,10 +680,10 @@
 
   function handleLogout() {
     stopBackgroundPolling();
-    leaveVoiceRoom(false);
     state.isLoggedIn = false;
     state.userRole = 'user';
     localStorage.setItem(STORAGE.IS_LOGGED_IN, 'false');
+    writeLoginCookie('');
     closeModal();
     showActiveView();
   }
@@ -631,6 +708,7 @@
   function renderDashboard() {
     if (!state.isLoggedIn) return;
 
+    // 1. Header subtitle + Admin visibility
     const subtitleEl = document.getElementById('header-subtitle');
     if (subtitleEl) {
       subtitleEl.textContent = isAdmin()
@@ -643,6 +721,7 @@
       else el.classList.add('hidden');
     });
 
+    // 2. Top Summary Cards
     const totalDonations = state.donations.reduce((sum, d) => sum + (Number(d.amount) || 0), 0);
     const totalExpenses = state.expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
     const balance = totalDonations - totalExpenses;
@@ -660,8 +739,13 @@
     document.getElementById('completed-events-pill').textContent =
       `${toBengaliNumber(state.expenses.length)} টি সম্পন্ন ইভেন্ট`;
 
+    // 3. Members List (Max 10 initially + "আরও দেখুন" button)
     renderMembersList();
+
+    // 4. Polls Section ("মতামত দিন")
     renderPollSection();
+
+    // 5. Expenses Feed ("অনুদান ও ইভেন্টসমূহ")
     renderExpensesFeed();
   }
 
@@ -674,13 +758,20 @@
 
     if (state.members.length === 0) {
       seeMoreBtn.classList.add('hidden');
-      container.innerHTML = `<div class="card empty-card">${state.isLoading ? 'সদস্য তালিকা লোড হচ্ছে...' : 'কোনো সদস্য নেই'}</div>`;
+      container.innerHTML = `
+        <div class="card empty-card">
+          ${state.isLoading ? 'সদস্য তালিকা লোড হচ্ছে...' : 'কোনো সদস্য নেই'}
+        </div>
+      `;
       return;
     }
 
     const displayed = state.showAllMembers ? state.members : state.members.slice(0, 10);
-    if (!state.showAllMembers && state.members.length > 10) seeMoreBtn.classList.remove('hidden');
-    else seeMoreBtn.classList.add('hidden');
+    if (!state.showAllMembers && state.members.length > 10) {
+      seeMoreBtn.classList.remove('hidden');
+    } else {
+      seeMoreBtn.classList.add('hidden');
+    }
 
     container.innerHTML = displayed.map((member) => {
       const due = isMemberDue(member.memberId, state.donations);
@@ -729,10 +820,15 @@
     if (!container) return;
 
     if (!state.polls || state.polls.length === 0) {
-      container.innerHTML = `<div class="card empty-card">বর্তমানে কোনো চলমান মতামত বা ভোট নেই</div>`;
+      container.innerHTML = `
+        <div class="card empty-card">
+          বর্তমানে কোনো চলমান মতামত বা ভোট নেই
+        </div>
+      `;
       return;
     }
 
+    // Latest poll (last item in sheet or newest)
     const latestPoll = state.polls[state.polls.length - 1];
     const userChoice = state.votedPolls[latestPoll.pollId] || null;
     const hasVoted = userChoice === 'yes' || userChoice === 'no';
@@ -756,21 +852,48 @@
             </div>
           ` : ''}
         </div>
+
         ${latestPoll.description ? `<p class="poll-desc">${escapeHtml(latestPoll.description)}</p>` : '<div style="height:10px"></div>'}
+
         <div class="poll-vote-buttons">
-          <button type="button" id="vote-yes-btn" class="vote-btn vote-btn-yes ${userChoice === 'yes' ? 'selected' : ''}" ${hasVoted ? 'disabled' : ''}>👍 হ্যাঁ</button>
-          <button type="button" id="vote-no-btn" class="vote-btn vote-btn-no ${userChoice === 'no' ? 'selected' : ''}" ${hasVoted ? 'disabled' : ''}>👎 না</button>
+          <button
+            type="button"
+            id="vote-yes-btn"
+            class="vote-btn vote-btn-yes ${userChoice === 'yes' ? 'selected' : ''}"
+            ${hasVoted ? 'disabled' : ''}
+          >
+            👍 হ্যাঁ
+          </button>
+          <button
+            type="button"
+            id="vote-no-btn"
+            class="vote-btn vote-btn-no ${userChoice === 'no' ? 'selected' : ''}"
+            ${hasVoted ? 'disabled' : ''}
+          >
+            👎 না
+          </button>
         </div>
+
         ${(hasVoted || isAdmin()) ? `
           <div class="poll-results">
             ${hasVoted ? `<div class="poll-voted-note">✓ আপনার ভোট সংরক্ষিত হয়েছে (${userChoice === 'yes' ? 'হ্যাঁ' : 'না'})</div>` : ''}
             <div class="progress-row">
-              <div class="progress-label-row"><span class="green-text">হ্যাঁ (${toBengaliNumber(yesCount)} জন)</span><span class="green-text">${toBengaliNumber(yesPct)}%</span></div>
-              <div class="progress-track"><div class="progress-fill-yes" style="width: ${yesPct}%;"></div></div>
+              <div class="progress-label-row">
+                <span class="green-text">হ্যাঁ (${toBengaliNumber(yesCount)} জন)</span>
+                <span class="green-text">${toBengaliNumber(yesPct)}%</span>
+              </div>
+              <div class="progress-track">
+                <div class="progress-fill-yes" style="width: ${yesPct}%;"></div>
+              </div>
             </div>
             <div class="progress-row">
-              <div class="progress-label-row"><span class="red-text">না (${toBengaliNumber(noCount)} জন)</span><span class="red-text">${toBengaliNumber(noPct)}%</span></div>
-              <div class="progress-track"><div class="progress-fill-no" style="width: ${noPct}%;"></div></div>
+              <div class="progress-label-row">
+                <span class="red-text">না (${toBengaliNumber(noCount)} জন)</span>
+                <span class="red-text">${toBengaliNumber(noPct)}%</span>
+              </div>
+              <div class="progress-track">
+                <div class="progress-fill-no" style="width: ${noPct}%;"></div>
+              </div>
             </div>
             <div class="poll-total-votes">মোট ভোট: ${toBengaliNumber(totalVotes)} টি</div>
           </div>
@@ -786,7 +909,11 @@
     if (isAdmin()) {
       document.getElementById('edit-latest-poll-btn')?.addEventListener('click', () => openPollModal(latestPoll));
       document.getElementById('delete-latest-poll-btn')?.addEventListener('click', () => {
-        openConfirmDeleteModal('ভোট / পোল মুছবেন?', `আপনি কি "${latestPoll.title}" পোলটি স্থায়ীভাবে মুছে ফেলতে চান?`, () => deletePoll(latestPoll.pollId));
+        openConfirmDeleteModal(
+          'ভোট / পোল মুছবেন?',
+          `আপনি কি "${latestPoll.title}" পোলটি স্থায়ীভাবে মুছে ফেলতে চান?`,
+          () => deletePoll(latestPoll.pollId)
+        );
       });
     }
   }
@@ -794,7 +921,11 @@
   function renderExpensesFeed() {
     const container = document.getElementById('expenses-feed-container');
     if (state.expenses.length === 0) {
-      container.innerHTML = `<div class="card empty-card">${state.isLoading ? 'অনুদান ও ইভেন্ট লোড হচ্ছে...' : 'কোনো ইভেন্ট নেই'}</div>`;
+      container.innerHTML = `
+        <div class="card empty-card">
+          ${state.isLoading ? 'অনুদান ও ইভেন্ট লোড হচ্ছে...' : 'কোনো ইভেন্ট নেই'}
+        </div>
+      `;
       return;
     }
 
@@ -804,9 +935,14 @@
         <article class="card feed-card">
           <div class="feed-header">
             <div class="feed-author">
-              <div class="feed-logo-box"><img src="./icons/icon-192.png" alt="লোগো" /></div>
+              <div class="feed-logo-box">
+                <img src="./icons/icon-192.png" alt="লোগো" />
+              </div>
               <div>
-                <div class="feed-author-name"><span>পাটওয়ারী লিল্লাহি ফান্ড</span><span style="color: var(--leaf-green);">✔</span></div>
+                <div class="feed-author-name">
+                  <span>পাটওয়ারী লিল্লাহি ফান্ড</span>
+                  <span style="color: var(--leaf-green);">✔</span>
+                </div>
                 <div class="feed-date">${escapeHtml(formattedDate)} • ${escapeHtml(exp.month)} ${escapeHtml(exp.year)}</div>
               </div>
             </div>
@@ -817,11 +953,21 @@
               </div>
             ` : ''}
           </div>
+
           <h3 class="feed-title">${escapeHtml(exp.title)}</h3>
-          <div class="feed-amount-pill"><span>অনুদানের ব্যয়:</span><span>- ${formatTaka(exp.amount)}</span></div>
+
+          <div class="feed-amount-pill">
+            <span>অনুদানের ব্যয়:</span>
+            <span>- ${formatTaka(exp.amount)}</span>
+          </div>
+
           <p class="feed-desc">${escapeHtml(exp.description || 'পাটওয়ারী লিল্লাহি ফান্ডের কল্যাণ তহবিল হতে এই সামাজিক সহায়তা অনুদান প্রদান করা হয়েছে।')}</p>
+
           <hr class="feed-divider" />
-          <div class="feed-footer"><span class="green-text">🤝 মানবতার সেবায় নিবেদিত</span><span class="gold-text">#পাটওয়ারী_লিল্লাহি_ফান্ড</span></div>
+          <div class="feed-footer">
+            <span class="green-text">🤝 মানবতার সেবায় নিবেদিত</span>
+            <span class="gold-text">#পাটওয়ারী_লিল্লাহি_ফান্ড</span>
+          </div>
         </article>
       `;
     }).join('');
@@ -836,7 +982,13 @@
       container.querySelectorAll('[data-del-exp]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const exp = state.expenses.find((x) => x.expenseId === btn.getAttribute('data-del-exp'));
-          if (exp) openConfirmDeleteModal('অনুদান এন্ট্রি মুছবেন?', `আপনি কি '${exp.title}' অনুদান পোস্টটি মুছে ফেলতে চান?`, () => deleteExpense(exp.expenseId));
+          if (exp) {
+            openConfirmDeleteModal(
+              'অনুদান এন্ট্রি মুছবেন?',
+              `আপনি কি '${exp.title}' অনুদান পোস্টটি মুছে ফেলতে চান?`,
+              () => deleteExpense(exp.expenseId)
+            );
+          }
         });
       });
     }
@@ -857,28 +1009,45 @@
     content.innerHTML = '';
   }
 
+  // ==================== MEMBER PROFILE MODAL ====================
   function openMemberProfileModal(member) {
     const memberDonations = state.donations.filter((d) => d.memberId === member.memberId);
-    const totalDeposit = memberDonations.length > 0 ? memberDonations.reduce((sum, d) => sum + d.amount, 0) : (Number(member.totalDeposit) || 0);
+    const totalDeposit = memberDonations.length > 0
+      ? memberDonations.reduce((sum, d) => sum + d.amount, 0)
+      : (Number(member.totalDeposit) || 0);
     const ownTotal = memberDonations.filter((d) => !d.donorName).reduce((sum, d) => sum + d.amount, 0);
     const outsourceTotal = memberDonations.filter((d) => !!d.donorName).reduce((sum, d) => sum + d.amount, 0);
     const due = isMemberDue(member.memberId, state.donations);
 
     openModal(`
       <div class="modal-header">
-        <div style="display:flex;align-items:center;gap:8px;"><span class="modal-title">সদস্য প্রোফাইল</span>${due ? '<span class="due-badge">বকেয়া</span>' : ''}</div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="modal-title">সদস্য প্রোফাইল</span>
+          ${due ? '<span class="due-badge">বকেয়া</span>' : ''}
+        </div>
         <button type="button" class="modal-close-btn" id="modal-close-x">✕</button>
       </div>
+
       <div class="modal-body">
         <div class="profile-top">
-          <div class="profile-avatar ${due ? 'is-due' : ''}">👤${due ? '<span class="due-dot"></span>' : ''}</div>
+          <div class="profile-avatar ${due ? 'is-due' : ''}">
+            👤
+            ${due ? '<span class="due-dot"></span>' : ''}
+          </div>
           <div style="flex:1;min-width:0;">
             <h3 style="font-size:19px;color:var(--village-green-dark);">${escapeHtml(member.name)}</h3>
             ${member.fatherName ? `<div style="font-size:13px;color:var(--text-secondary);">পিতা: ${escapeHtml(member.fatherName)}</div>` : ''}
             ${member.mobile ? `<a href="tel:${escapeHtml(member.mobile)}" style="display:inline-block;margin-top:3px;font-size:13px;color:var(--leaf-green);font-weight:700;text-decoration:none;">📞 ${escapeHtml(member.mobile)}</a>` : ''}
           </div>
         </div>
-        ${due ? `<div class="due-alert-banner"><span>🔴</span><span>রেড সিগন্যাল: চলতি কালেকশন সাইকেলের (২৫ তারিখ - ৫ তারিখ) নিজের জমা বকেয়া রয়েছে!</span></div>` : ''}
+
+        ${due ? `
+          <div class="due-alert-banner">
+            <span>🔴</span>
+            <span>রেড সিগন্যাল: চলতি কালেকশন সাইকেলের (২৫ তারিখ - ৫ তারিখ) নিজের জমা বকেয়া রয়েছে!</span>
+          </div>
+        ` : ''}
+
         <div class="profile-total-card">
           <div>
             <div style="font-size:12px;color:var(--text-secondary);">মোট জমাকৃত অনুদান</div>
@@ -887,70 +1056,121 @@
           </div>
           ${isAdmin() ? `<button type="button" id="prof-quick-deposit" class="btn btn-primary" style="padding:8px 12px;font-size:13px;">+ জমা দিন</button>` : ''}
         </div>
+
         ${isAdmin() ? `
           <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
             <button type="button" id="prof-edit-member" class="btn btn-outline">✏️ তথ্য পরিবর্তন</button>
             <button type="button" id="prof-delete-member" class="btn btn-outline-red">🗑️ সদস্য বাতিল</button>
           </div>
         ` : ''}
+
         <hr style="border:none;border-top:1px solid var(--card-border);margin:14px 0;" />
-        <h4 style="font-size:14px;color:var(--village-green-dark);margin-bottom:8px;">মাসভিত্তিক জমার সিরিয়াল তালিকা (${toBengaliNumber(memberDonations.length)} টি জমা):</h4>
+
+        <h4 style="font-size:14px;color:var(--village-green-dark);margin-bottom:8px;">
+          মাসভিত্তিক জমার সিরিয়াল তালিকা (${toBengaliNumber(memberDonations.length)} টি জমা):
+        </h4>
+
         <div class="stack-list">
-          ${memberDonations.length === 0 ? '<div class="empty-card">এই সদস্যের এখনো কোন জমার তথ্য নেই</div>' : memberDonations.map((d, idx) => {
-            const formattedDate = formatDateDisplay(d.date, d.month);
-            const hasOutsource = !!String(d.donorName || '').trim();
-            return `
-              <div class="history-row ${hasOutsource ? 'outsource-border' : ''}">
-                <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
-                  <span class="serial-badge ${hasOutsource ? 'gold-badge' : ''}">${toBengaliNumber(idx + 1)}</span>
-                  <div style="min-width:0;">
-                    <div style="font-size:14px;font-weight:700;">${escapeHtml(d.month)} মাস, ${escapeHtml(d.year)}</div>
-                    <div style="font-size:12px;color:var(--text-secondary);">তারিখ: ${escapeHtml(formattedDate)}</div>
-                    ${hasOutsource ? `<span class="outsource-tag">আউটসোর্স: ${escapeHtml(d.donorName)}</span>` : ''}
+          ${memberDonations.length === 0
+            ? '<div class="empty-card">এই সদস্যের এখনো কোন জমার তথ্য নেই</div>'
+            : memberDonations.map((d, idx) => {
+                const formattedDate = formatDateDisplay(d.date, d.month);
+                const hasOutsource = !!String(d.donorName || '').trim();
+                return `
+                  <div class="history-row ${hasOutsource ? 'outsource-border' : ''}">
+                    <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+                      <span class="serial-badge ${hasOutsource ? 'gold-badge' : ''}">${toBengaliNumber(idx + 1)}</span>
+                      <div style="min-width:0;">
+                        <div style="font-size:14px;font-weight:700;">${escapeHtml(d.month)} মাস, ${escapeHtml(d.year)}</div>
+                        <div style="font-size:12px;color:var(--text-secondary);">তারিখ: ${escapeHtml(formattedDate)}</div>
+                        ${hasOutsource ? `<span class="outsource-tag">আউটসোর্স: ${escapeHtml(d.donorName)}</span>` : ''}
+                      </div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+                      <span style="font-size:15px;font-weight:800;color:var(--donation-green);">+ ${formatTaka(d.amount)}</span>
+                      ${isAdmin() ? `
+                        <button type="button" class="icon-btn-sm" data-edit-don="${escapeHtml(d.donationId)}" title="এডিট">✏️</button>
+                        <button type="button" class="icon-btn-sm" data-del-don="${escapeHtml(d.donationId)}" title="ডিলিট">🗑️</button>
+                      ` : ''}
+                    </div>
                   </div>
-                </div>
-                <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
-                  <span style="font-size:15px;font-weight:800;color:var(--donation-green);">+ ${formatTaka(d.amount)}</span>
-                  ${isAdmin() ? `<button type="button" class="icon-btn-sm" data-edit-don="${escapeHtml(d.donationId)}" title="এডিট">✏️</button><button type="button" class="icon-btn-sm" data-del-don="${escapeHtml(d.donationId)}" title="ডিলিট">🗑️</button>` : ''}
-                </div>
-              </div>
-            `;
-          }).join('')}
+                `;
+              }).join('')
+          }
         </div>
       </div>
-      <div class="modal-footer"><button type="button" id="modal-bottom-close" class="btn btn-primary btn-full" style="margin-top:0;">বন্ধ করুন</button></div>
+
+      <div class="modal-footer">
+        <button type="button" id="modal-bottom-close" class="btn btn-primary btn-full" style="margin-top:0;">বন্ধ করুন</button>
+      </div>
     `);
 
     document.getElementById('modal-close-x').addEventListener('click', closeModal);
     document.getElementById('modal-bottom-close').addEventListener('click', closeModal);
+
     if (isAdmin()) {
       document.getElementById('prof-quick-deposit')?.addEventListener('click', () => openQuickDepositModal(member));
       document.getElementById('prof-edit-member')?.addEventListener('click', () => openMemberModal(member));
-      document.getElementById('prof-delete-member')?.addEventListener('click', () => openConfirmDeleteModal('সদস্য মুছে ফেলবেন?', `আপনি কি নিশ্চিতভাবে '${member.name}' সদস্যকে মুছে ফেলতে চান?`, () => deleteMember(member.memberId)));
-      document.querySelectorAll('[data-edit-don]').forEach((btn) => btn.addEventListener('click', () => {
-        const don = state.donations.find((x) => x.donationId === btn.getAttribute('data-edit-don'));
-        if (don) openEditDonationModal(don);
-      }));
-      document.querySelectorAll('[data-del-don]').forEach((btn) => btn.addEventListener('click', () => {
-        const don = state.donations.find((x) => x.donationId === btn.getAttribute('data-del-don'));
-        if (don) openConfirmDeleteModal('ডোনেশন মুছে ফেলবেন?', `এই ${formatTaka(don.amount)} টাকার ডোনেশনটি মুছে ফেলতে চান?`, () => deleteDonation(don.donationId));
-      }));
+      document.getElementById('prof-delete-member')?.addEventListener('click', () => {
+        openConfirmDeleteModal(
+          'সদস্য মুছে ফেলবেন?',
+          `আপনি কি নিশ্চিতভাবে '${member.name}' সদস্যকে মুছে ফেলতে চান?`,
+          () => deleteMember(member.memberId)
+        );
+      });
+
+      document.querySelectorAll('[data-edit-don]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const don = state.donations.find((x) => x.donationId === btn.getAttribute('data-edit-don'));
+          if (don) openEditDonationModal(don);
+        });
+      });
+
+      document.querySelectorAll('[data-del-don]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const don = state.donations.find((x) => x.donationId === btn.getAttribute('data-del-don'));
+          if (don) {
+            openConfirmDeleteModal(
+              'ডোনেশন মুছে ফেলবেন?',
+              `এই ${formatTaka(don.amount)} টাকার ডোনেশনটি মুছে ফেলতে চান?`,
+              () => deleteDonation(don.donationId)
+            );
+          }
+        });
+      });
     }
   }
 
+  // ==================== ADMIN MODALS ====================
   function openMemberModal(existing = null) {
     const isEdit = !!existing;
     openModal(`
-      <div class="modal-header"><span class="modal-title">${isEdit ? 'সদস্য তথ্য সংশোধন' : 'নতুন সদস্য যোগ করুন'}</span><button type="button" class="modal-close-btn" id="modal-close-x">✕</button></div>
+      <div class="modal-header">
+        <span class="modal-title">${isEdit ? 'সদস্য তথ্য সংশোধন' : 'নতুন সদস্য যোগ করুন'}</span>
+        <button type="button" class="modal-close-btn" id="modal-close-x">✕</button>
+      </div>
       <form id="member-form">
         <div class="modal-body">
-          <div class="input-group"><label class="input-label">সদস্যের নাম *</label><input type="text" id="mem-name" class="text-input" value="${escapeHtml(existing?.name || '')}" required placeholder="নাম লিখুন" /></div>
-          <div class="input-group"><label class="input-label">পিতার নাম</label><input type="text" id="mem-father" class="text-input" value="${escapeHtml(existing?.fatherName || '')}" placeholder="পিতার নাম" /></div>
-          <div class="input-group"><label class="input-label">মোবাইল নাম্বার</label><input type="tel" id="mem-mobile" class="text-input" value="${escapeHtml(existing?.mobile || '')}" placeholder="01XXXXXXXXX" /></div>
+          <div class="input-group">
+            <label class="input-label">সদস্যের নাম *</label>
+            <input type="text" id="mem-name" class="text-input" value="${escapeHtml(existing?.name || '')}" required placeholder="নাম লিখুন" />
+          </div>
+          <div class="input-group">
+            <label class="input-label">পিতার নাম</label>
+            <input type="text" id="mem-father" class="text-input" value="${escapeHtml(existing?.fatherName || '')}" placeholder="পিতার নাম" />
+          </div>
+          <div class="input-group">
+            <label class="input-label">মোবাইল নাম্বার</label>
+            <input type="tel" id="mem-mobile" class="text-input" value="${escapeHtml(existing?.mobile || '')}" placeholder="01XXXXXXXXX" />
+          </div>
         </div>
-        <div class="modal-footer"><button type="button" id="modal-cancel" class="btn btn-text">বাতিল</button><button type="submit" class="btn btn-primary">${isEdit ? 'আপডেট করুন' : 'সংরক্ষণ করুন'}</button></div>
+        <div class="modal-footer">
+          <button type="button" id="modal-cancel" class="btn btn-text">বাতিল</button>
+          <button type="submit" class="btn btn-primary">${isEdit ? 'আপডেট করুন' : 'সংরক্ষণ করুন'}</button>
+        </div>
       </form>
     `);
+
     document.getElementById('modal-close-x').addEventListener('click', closeModal);
     document.getElementById('modal-cancel').addEventListener('click', closeModal);
     document.getElementById('member-form').addEventListener('submit', (e) => {
@@ -976,7 +1196,9 @@
       initialMonth: def.month,
       initialYear: def.year,
       initialDonorName: '',
-      onSubmit: (amount, date, month, year, donorName) => addDonation(member, amount, date, month, year, donorName)
+      onSubmit: (amount, date, month, year, donorName) => {
+        addDonation(member, amount, date, month, year, donorName);
+      }
     });
   }
 
@@ -990,33 +1212,72 @@
       initialMonth: donation.month,
       initialYear: donation.year,
       initialDonorName: donation.donorName || '',
-      onSubmit: (amount, date, month, year, donorName) => editDonation(donation.donationId, donation.memberId, donation.memberName, amount, date, month, year, donorName)
+      onSubmit: (amount, date, month, year, donorName) => {
+        editDonation(donation.donationId, donation.memberId, donation.memberName, amount, date, month, year, donorName);
+      }
     });
   }
 
   function renderDonationFormModal(opts) {
     let isOutsource = !!opts.initialDonorName;
     openModal(`
-      <div class="modal-header"><span class="modal-title">${escapeHtml(opts.title)}</span><button type="button" class="modal-close-btn" id="modal-close-x">✕</button></div>
+      <div class="modal-header">
+        <span class="modal-title">${escapeHtml(opts.title)}</span>
+        <button type="button" class="modal-close-btn" id="modal-close-x">✕</button>
+      </div>
       <form id="donation-form">
         <div class="modal-body">
-          <div style="text-align:center;color:var(--leaf-green);font-weight:700;margin-bottom:12px;">সদস্য: ${escapeHtml(opts.memberName)}</div>
+          <div style="text-align:center;color:var(--leaf-green);font-weight:700;margin-bottom:12px;">
+            সদস্য: ${escapeHtml(opts.memberName)}
+          </div>
+
           <div class="type-selector-box">
             <span class="type-selector-label">জমার ধরন নির্বাচন করুন:</span>
             <div class="radio-row">
-              <label class="radio-pill ${!isOutsource ? 'active-own' : ''}" id="pill-own"><input type="radio" name="depositType" value="own" ${!isOutsource ? 'checked' : ''} /><span>নিজের জমা</span></label>
-              <label class="radio-pill ${isOutsource ? 'active-outsource' : ''}" id="pill-outsource"><input type="radio" name="depositType" value="outsource" ${isOutsource ? 'checked' : ''} /><span>আউটসোর্স</span></label>
+              <label class="radio-pill ${!isOutsource ? 'active-own' : ''}" id="pill-own">
+                <input type="radio" name="depositType" value="own" ${!isOutsource ? 'checked' : ''} />
+                <span>নিজের জমা</span>
+              </label>
+              <label class="radio-pill ${isOutsource ? 'active-outsource' : ''}" id="pill-outsource">
+                <input type="radio" name="depositType" value="outsource" ${isOutsource ? 'checked' : ''} />
+                <span>আউটসোর্স</span>
+              </label>
             </div>
           </div>
-          <div class="input-group ${isOutsource ? '' : 'hidden'}" id="donor-name-group"><label class="input-label">অনুদানকারীর নাম *</label><input type="text" id="don-donor-name" class="text-input" value="${escapeHtml(opts.initialDonorName)}" placeholder="যিনি অনুদান দিয়েছেন তাঁর নাম" /></div>
-          <div class="input-group"><label class="input-label">টাকার পরিমাণ (৳) *</label><div class="prefix-input-wrap"><span class="prefix-symbol green-text">৳</span><input type="number" step="any" min="1" id="don-amount" class="text-input" value="${escapeHtml(opts.initialAmount)}" required placeholder="৫০০" /></div></div>
-          <div class="input-group"><label class="input-label">তারিখ (দিন/মাস/বছর)</label><input type="text" id="don-date" class="text-input" value="${escapeHtml(opts.initialDate)}" /></div>
+
+          <div class="input-group ${isOutsource ? '' : 'hidden'}" id="donor-name-group">
+            <label class="input-label">অনুদানকারীর নাম *</label>
+            <input type="text" id="don-donor-name" class="text-input" value="${escapeHtml(opts.initialDonorName)}" placeholder="যিনি অনুদান দিয়েছেন তাঁর নাম" />
+          </div>
+
+          <div class="input-group">
+            <label class="input-label">টাকার পরিমাণ (৳) *</label>
+            <div class="prefix-input-wrap">
+              <span class="prefix-symbol green-text">৳</span>
+              <input type="number" step="any" min="1" id="don-amount" class="text-input" value="${escapeHtml(opts.initialAmount)}" required placeholder="৫০০" />
+            </div>
+          </div>
+
+          <div class="input-group">
+            <label class="input-label">তারিখ (দিন/মাস/বছর)</label>
+            <input type="text" id="don-date" class="text-input" value="${escapeHtml(opts.initialDate)}" />
+          </div>
+
           <div class="two-col-row">
-            <div class="input-group"><label class="input-label">মাস</label><input type="text" id="don-month" class="text-input" value="${escapeHtml(opts.initialMonth)}" /></div>
-            <div class="input-group"><label class="input-label">বছর</label><input type="text" id="don-year" class="text-input" value="${escapeHtml(opts.initialYear)}" /></div>
+            <div class="input-group">
+              <label class="input-label">মাস</label>
+              <input type="text" id="don-month" class="text-input" value="${escapeHtml(opts.initialMonth)}" />
+            </div>
+            <div class="input-group">
+              <label class="input-label">বছর</label>
+              <input type="text" id="don-year" class="text-input" value="${escapeHtml(opts.initialYear)}" />
+            </div>
           </div>
         </div>
-        <div class="modal-footer"><button type="button" id="modal-cancel" class="btn btn-text">বাতিল</button><button type="submit" class="btn btn-primary">${escapeHtml(opts.submitText)}</button></div>
+        <div class="modal-footer">
+          <button type="button" id="modal-cancel" class="btn btn-text">বাতিল</button>
+          <button type="submit" class="btn btn-primary">${escapeHtml(opts.submitText)}</button>
+        </div>
       </form>
     `);
 
@@ -1024,6 +1285,7 @@
     const pillOut = document.getElementById('pill-outsource');
     const donorGroup = document.getElementById('donor-name-group');
     const donorInput = document.getElementById('don-donor-name');
+
     document.querySelectorAll('input[name="depositType"]').forEach((radio) => {
       radio.addEventListener('change', (e) => {
         isOutsource = e.target.value === 'outsource';
@@ -1043,8 +1305,15 @@
       const month = document.getElementById('don-month').value.trim();
       const year = document.getElementById('don-year').value.trim();
       const donorName = isOutsource ? donorInput.value.trim() : '';
-      if (!amt || amt <= 0) { showToast('সঠিক টাকার পরিমাণ লিখুন'); return; }
-      if (isOutsource && !donorName) { showToast('আউটসোর্স অনুদানকারীর নাম লিখুন'); return; }
+
+      if (!amt || amt <= 0) {
+        showToast('সঠিক টাকার পরিমাণ লিখুন');
+        return;
+      }
+      if (isOutsource && !donorName) {
+        showToast('আউটসোর্স অনুদানকারীর নাম লিখুন');
+        return;
+      }
       closeModal();
       opts.onSubmit(amt, date, month, year, donorName);
     });
@@ -1054,30 +1323,63 @@
     const isEdit = !!existing;
     const def = getCurrentDateStrings();
     const initialAmt = existing ? String(existing.amount) : '';
+
     openModal(`
-      <div class="modal-header"><span class="modal-title">${isEdit ? 'অনুদান / খরচ সংশোধন' : 'অনুদান ও খরচ যোগ করুন'}</span><button type="button" class="modal-close-btn" id="modal-close-x">✕</button></div>
+      <div class="modal-header">
+        <span class="modal-title">${isEdit ? 'অনুদান / খরচ সংশোধন' : 'অনুদান ও খরচ যোগ করুন'}</span>
+        <button type="button" class="modal-close-btn" id="modal-close-x">✕</button>
+      </div>
       <form id="expense-form">
         <div class="modal-body">
           ${!isEdit ? '<p style="font-size:12px;color:var(--text-secondary);margin-bottom:10px;">প্রথমে খরচের পরিমাণ লিখুন, এরপর খাতের নাম ও বিস্তারিত পূরণ করুন।</p>' : ''}
-          <div class="input-group"><label class="input-label">অনুদানের পরিমাণ (খরচ) *</label><div class="prefix-input-wrap" style="border-color:var(--expense-red);"><span class="prefix-symbol red-text">- ৳</span><input type="number" step="any" min="1" id="exp-amount" class="text-input" value="${escapeHtml(initialAmt)}" required placeholder="পরিমাণ লিখুন" /></div></div>
+
+          <div class="input-group">
+            <label class="input-label">অনুদানের পরিমাণ (খরচ) *</label>
+            <div class="prefix-input-wrap" style="border-color:var(--expense-red);">
+              <span class="prefix-symbol red-text">- ৳</span>
+              <input type="number" step="any" min="1" id="exp-amount" class="text-input" value="${escapeHtml(initialAmt)}" required placeholder="পরিমাণ লিখুন" />
+            </div>
+          </div>
+
           <div id="expense-stage-2" class="${isEdit ? '' : 'hidden'}">
-            <div class="input-group"><label class="input-label">খাতের নাম *</label><input type="text" id="exp-title" class="text-input" value="${escapeHtml(existing?.title || '')}" placeholder="খাতের নাম" /></div>
-            <div class="input-group"><label class="input-label">বিস্তারিত বিবরণ *</label><textarea id="exp-desc" rows="3" class="textarea-input" placeholder="বিস্তারিত লিখুন">${escapeHtml(existing?.description || '')}</textarea></div>
-            <div class="input-group"><label class="input-label">তারিখ (দিন/মাস/বছর)</label><input type="text" id="exp-date" class="text-input" value="${escapeHtml(existing ? formatDateDisplay(existing.date, existing.month) : def.date)}" /></div>
+            <div class="input-group">
+              <label class="input-label">খাতের নাম (যেমন: চিকিৎসা সহায়তা, শিক্ষা বৃত্তি) *</label>
+              <input type="text" id="exp-title" class="text-input" value="${escapeHtml(existing?.title || '')}" placeholder="খাতের নাম" />
+            </div>
+            <div class="input-group">
+              <label class="input-label">বিস্তারিত বিবরণ (কোথায় ও কাকে সাহায্য করা হলো) *</label>
+              <textarea id="exp-desc" rows="3" class="textarea-input" placeholder="বিস্তারিত লিখুন">${escapeHtml(existing?.description || '')}</textarea>
+            </div>
+            <div class="input-group">
+              <label class="input-label">তারিখ (দিন/মাস/বছর)</label>
+              <input type="text" id="exp-date" class="text-input" value="${escapeHtml(existing ? formatDateDisplay(existing.date, existing.month) : def.date)}" />
+            </div>
             <div class="two-col-row">
-              <div class="input-group"><label class="input-label">মাস</label><input type="text" id="exp-month" class="text-input" value="${escapeHtml(existing?.month || def.month)}" /></div>
-              <div class="input-group"><label class="input-label">বছর</label><input type="text" id="exp-year" class="text-input" value="${escapeHtml(existing?.year || def.year)}" /></div>
+              <div class="input-group">
+                <label class="input-label">মাস</label>
+                <input type="text" id="exp-month" class="text-input" value="${escapeHtml(existing?.month || def.month)}" />
+              </div>
+              <div class="input-group">
+                <label class="input-label">বছর</label>
+                <input type="text" id="exp-year" class="text-input" value="${escapeHtml(existing?.year || def.year)}" />
+              </div>
             </div>
           </div>
         </div>
-        <div class="modal-footer"><button type="button" id="modal-cancel" class="btn btn-text">বাতিল</button><button type="submit" id="exp-submit-btn" class="btn ${isEdit ? 'btn-primary' : 'btn-red'}">${isEdit ? 'আপডেট করুন' : 'অনুদান পোস্ট করুন'}</button></div>
+        <div class="modal-footer">
+          <button type="button" id="modal-cancel" class="btn btn-text">বাতিল</button>
+          <button type="submit" id="exp-submit-btn" class="btn ${isEdit ? 'btn-primary' : 'btn-red'}">
+            ${isEdit ? 'আপডেট করুন' : 'অনুদান পোস্ট করুন'}
+          </button>
+        </div>
       </form>
     `);
 
     const amtInput = document.getElementById('exp-amount');
     const stage2 = document.getElementById('expense-stage-2');
     amtInput.addEventListener('input', () => {
-      if (parseFloat(amtInput.value) > 0) stage2.classList.remove('hidden');
+      const val = parseFloat(amtInput.value);
+      if (val > 0) stage2.classList.remove('hidden');
       else if (!isEdit) stage2.classList.add('hidden');
     });
 
@@ -1091,8 +1393,15 @@
       const date = document.getElementById('exp-date').value.trim();
       const month = document.getElementById('exp-month').value.trim();
       const year = document.getElementById('exp-year').value.trim();
-      if (!amount || amount <= 0) { showToast('অনুদানের পরিমাণ লিখুন'); return; }
-      if (!title) { showToast('খাতের নাম লিখুন'); return; }
+
+      if (!amount || amount <= 0) {
+        showToast('অনুদানের পরিমাণ লিখুন');
+        return;
+      }
+      if (!title) {
+        showToast('খাতের নাম লিখুন');
+        return;
+      }
       closeModal();
       if (isEdit) editExpense(existing.expenseId, title, desc, amount, date, month, year);
       else addExpense(title, desc, amount, date, month, year);
@@ -1102,15 +1411,28 @@
   function openPollModal(existing = null) {
     const isEdit = !!existing;
     openModal(`
-      <div class="modal-header"><span class="modal-title">${isEdit ? 'মতামত সংশোধন' : 'নতুন মতামত দিন'}</span><button type="button" class="modal-close-btn" id="modal-close-x">✕</button></div>
+      <div class="modal-header">
+        <span class="modal-title">${isEdit ? 'মতামত সংশোধন' : 'নতুন মতামত দিন'}</span>
+        <button type="button" class="modal-close-btn" id="modal-close-x">✕</button>
+      </div>
       <form id="poll-form">
         <div class="modal-body">
-          <div class="input-group"><label class="input-label">ভোটের বিষয় / প্রশ্ন *</label><input type="text" id="poll-title-input" class="text-input" value="${escapeHtml(existing?.title || '')}" required placeholder="যেমন: আগামী শুক্রবার মিটিং হবে কি?" /></div>
-          <div class="input-group"><label class="input-label">বিস্তারিত বিবরণ</label><textarea id="poll-desc-input" rows="3" class="textarea-input" placeholder="মতামতের বিস্তারিত লিখুন">${escapeHtml(existing?.description || '')}</textarea></div>
+          <div class="input-group">
+            <label class="input-label">ভোটের বিষয় / প্রশ্ন *</label>
+            <input type="text" id="poll-title-input" class="text-input" value="${escapeHtml(existing?.title || '')}" required placeholder="যেমন: আগামী শুক্রবার মিটিং হবে কি?" />
+          </div>
+          <div class="input-group">
+            <label class="input-label">বিস্তারিত বিবরণ</label>
+            <textarea id="poll-desc-input" rows="3" class="textarea-input" placeholder="মতামতের বিস্তারিত লিখুন">${escapeHtml(existing?.description || '')}</textarea>
+          </div>
         </div>
-        <div class="modal-footer"><button type="button" id="modal-cancel" class="btn btn-text">বাতিল</button><button type="submit" class="btn btn-primary">${isEdit ? 'আপডেট করুন' : 'ভোট চালু করুন'}</button></div>
+        <div class="modal-footer">
+          <button type="button" id="modal-cancel" class="btn btn-text">বাতিল</button>
+          <button type="submit" class="btn btn-primary">${isEdit ? 'আপডেট করুন' : 'ভোট চালু করুন'}</button>
+        </div>
       </form>
     `);
+
     document.getElementById('modal-close-x').addEventListener('click', closeModal);
     document.getElementById('modal-cancel').addEventListener('click', closeModal);
     document.getElementById('poll-form').addEventListener('submit', (e) => {
@@ -1126,20 +1448,38 @@
 
   function openConfirmDeleteModal(title, message, onConfirm) {
     openModal(`
-      <div class="modal-header" style="background:var(--expense-red);"><span class="modal-title">${escapeHtml(title)}</span><button type="button" class="modal-close-btn" id="modal-close-x">✕</button></div>
-      <div class="modal-body"><p style="font-size:15px;color:var(--text-primary);">${escapeHtml(message)}</p></div>
-      <div class="modal-footer"><button type="button" id="modal-cancel" class="btn btn-text">বাতিল</button><button type="button" id="modal-confirm-del" class="btn btn-red">হ্যাঁ, ডিলিট করুন</button></div>
+      <div class="modal-header" style="background:var(--expense-red);">
+        <span class="modal-title">${escapeHtml(title)}</span>
+        <button type="button" class="modal-close-btn" id="modal-close-x">✕</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size:15px;color:var(--text-primary);">${escapeHtml(message)}</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="modal-cancel" class="btn btn-text">বাতিল</button>
+        <button type="button" id="modal-confirm-del" class="btn btn-red">হ্যাঁ, ডিলিট করুন</button>
+      </div>
     `);
     document.getElementById('modal-close-x').addEventListener('click', closeModal);
     document.getElementById('modal-cancel').addEventListener('click', closeModal);
-    document.getElementById('modal-confirm-del').addEventListener('click', () => { closeModal(); onConfirm(); });
+    document.getElementById('modal-confirm-del').addEventListener('click', () => {
+      closeModal();
+      onConfirm();
+    });
   }
 
   function openNotificationPopupModal(notif) {
     openModal(`
-      <div class="modal-header"><span class="modal-title">🔔 ${escapeHtml(notif.title || 'নতুন আপডেট')}</span><button type="button" class="modal-close-btn" id="modal-close-x">✕</button></div>
-      <div class="modal-body"><p style="font-size:15px;color:var(--text-primary);line-height:1.5;">${escapeHtml(notif.body)}</p></div>
-      <div class="modal-footer"><button type="button" id="modal-ok-notif" class="btn btn-primary btn-full" style="margin-top:0;">ঠিক আছে</button></div>
+      <div class="modal-header">
+        <span class="modal-title">🔔 ${escapeHtml(notif.title || 'নতুন আপডেট')}</span>
+        <button type="button" class="modal-close-btn" id="modal-close-x">✕</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size:15px;color:var(--text-primary);line-height:1.5;">${escapeHtml(notif.body)}</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="modal-ok-notif" class="btn btn-primary btn-full" style="margin-top:0;">ঠিক আছে</button>
+      </div>
     `);
     document.getElementById('modal-close-x').addEventListener('click', closeModal);
     document.getElementById('modal-ok-notif').addEventListener('click', closeModal);
@@ -1178,83 +1518,167 @@
     const net = sumDon - sumExp;
 
     openModal(`
-      <div class="modal-header"><span class="modal-title">📊 হিসাব ও ফিল্টার রিপোর্ট</span><button type="button" class="modal-close-btn" id="modal-close-x">✕</button></div>
+      <div class="modal-header">
+        <span class="modal-title">📊 হিসাব ও ফিল্টার রিপোর্ট</span>
+        <button type="button" class="modal-close-btn" id="modal-close-x">✕</button>
+      </div>
+
       <div class="modal-body" style="padding:12px;">
         <div style="font-size:12px;font-weight:700;color:var(--text-secondary);">বছর ও মাস নির্বাচন:</div>
-        <div class="chip-row" id="year-chips">${years.map((y) => `<button type="button" class="filter-chip ${state.filterYear === y ? 'active' : ''}" data-year="${y}">${y === 'সকল' ? 'সকল বছর' : y}</button>`).join('')}</div>
-        <div class="chip-row" id="month-chips">${months.map((m) => `<button type="button" class="filter-chip ${state.filterMonth === m ? 'active' : ''}" data-month="${m}">${m === 'সকল' ? 'সকল মাস' : m}</button>`).join('')}</div>
+        <div class="chip-row" id="year-chips">
+          ${years.map((y) => `<button type="button" class="filter-chip ${state.filterYear === y ? 'active' : ''}" data-year="${y}">${y === 'সকল' ? 'সকল বছর' : y}</button>`).join('')}
+        </div>
+        <div class="chip-row" id="month-chips">
+          ${months.map((m) => `<button type="button" class="filter-chip ${state.filterMonth === m ? 'active' : ''}" data-month="${m}">${m === 'সকল' ? 'সকল মাস' : m}</button>`).join('')}
+        </div>
+
         <div style="display:flex;gap:8px;margin-top:8px;align-items:center;">
           <input type="text" id="filter-date-input" class="text-input" value="${escapeHtml(state.filterDate)}" placeholder="তারিখ দিয়ে খুঁজুন (যেমন: 25/12/2026)" style="padding:8px 12px;font-size:13px;" />
           <button type="button" id="reset-filter-btn" class="btn btn-outline" style="white-space:nowrap;">রিসেট</button>
         </div>
+
         <div class="summary-grid-2" style="margin-top:10px;">
-          <div class="card" style="padding:10px;background:var(--donation-green-bg);"><div style="font-size:11px;color:var(--text-secondary);">ফিল্টারড ডোনেশন</div><div class="green-text" style="font-size:16px;font-weight:800;">+ ${formatTaka(sumDon)}</div></div>
-          <div class="card" style="padding:10px;background:var(--expense-red-bg);"><div style="font-size:11px;color:var(--text-secondary);">ফিল্টারড অনুদান</div><div class="red-text" style="font-size:16px;font-weight:800;">- ${formatTaka(sumExp)}</div></div>
+          <div class="card" style="padding:10px;background:var(--donation-green-bg);">
+            <div style="font-size:11px;color:var(--text-secondary);">ফিল্টারড ডোনেশন</div>
+            <div class="green-text" style="font-size:16px;font-weight:800;">+ ${formatTaka(sumDon)}</div>
+          </div>
+          <div class="card" style="padding:10px;background:var(--expense-red-bg);">
+            <div style="font-size:11px;color:var(--text-secondary);">ফিল্টারড অনুদান</div>
+            <div class="red-text" style="font-size:16px;font-weight:800;">- ${formatTaka(sumExp)}</div>
+          </div>
         </div>
         <div class="card" style="margin-top:8px;padding:10px;background:var(--balance-gold-bg);display:flex;justify-content:space-between;align-items:center;">
           <span style="font-size:12px;font-weight:700;">ফিল্টারড নিট ব্যালেন্স</span>
           <span style="font-size:16px;font-weight:800;color:${net >= 0 ? 'var(--village-green-dark)' : 'var(--expense-red)'};">${formatTaka(net)}</span>
         </div>
+
         <div class="tab-row">
           <button type="button" class="tab-btn ${state.breakdownTab === 0 ? 'active' : ''}" data-tab="0">ডোনেশন (${toBengaliNumber(filteredDonations.length)})</button>
           <button type="button" class="tab-btn ${state.breakdownTab === 1 ? 'active' : ''}" data-tab="1">অনুদান (${toBengaliNumber(filteredExpenses.length)})</button>
           <button type="button" class="tab-btn ${state.breakdownTab === 2 ? 'active' : ''}" data-tab="2">সকল লেনদেন</button>
         </div>
+
         <div class="stack-list">
           ${(state.breakdownTab === 0 || state.breakdownTab === 2) ? (
-            filteredDonations.length === 0 && state.breakdownTab === 0 ? '<div class="empty-card">কোনো হিসাব নেই</div>' :
-            filteredDonations.map((d) => `
-              <div class="history-row">
-                <div style="min-width:0;flex:1;">
-                  <div style="font-weight:700;font-size:14px;">${escapeHtml(d.memberName || 'সদস্য ডোনেশন')}</div>
-                  <div style="font-size:12px;color:var(--text-secondary);">${escapeHtml(formatDateDisplay(d.date, d.month))} • ${escapeHtml(d.month)} ${escapeHtml(d.year)}</div>
-                  ${d.donorName ? `<span class="outsource-tag">আউটসোর্স: ${escapeHtml(d.donorName)}</span>` : ''}
-                </div>
-                <div style="display:flex;align-items:center;gap:4px;">
-                  <span class="green-text" style="font-weight:800;">+ ${formatTaka(d.amount)}</span>
-                  ${isAdmin() ? `<button type="button" class="icon-btn-sm" data-bk-edit-don="${escapeHtml(d.donationId)}">✏️</button><button type="button" class="icon-btn-sm" data-bk-del-don="${escapeHtml(d.donationId)}">🗑️</button>` : ''}
-                </div>
-              </div>
-            `).join('')
+            filteredDonations.length === 0 && state.breakdownTab === 0
+              ? '<div class="empty-card">কোনো হিসাব নেই</div>'
+              : filteredDonations.map((d) => `
+                  <div class="history-row">
+                    <div style="min-width:0;flex:1;">
+                      <div style="font-weight:700;font-size:14px;">${escapeHtml(d.memberName || 'সদস্য ডোনেশন')}</div>
+                      <div style="font-size:12px;color:var(--text-secondary);">${escapeHtml(formatDateDisplay(d.date, d.month))} • ${escapeHtml(d.month)} ${escapeHtml(d.year)}</div>
+                      ${d.donorName ? `<span class="outsource-tag">আউটসোর্স: ${escapeHtml(d.donorName)}</span>` : ''}
+                    </div>
+                    <div style="display:flex;align-items:center;gap:4px;">
+                      <span class="green-text" style="font-weight:800;">+ ${formatTaka(d.amount)}</span>
+                      ${isAdmin() ? `
+                        <button type="button" class="icon-btn-sm" data-bk-edit-don="${escapeHtml(d.donationId)}">✏️</button>
+                        <button type="button" class="icon-btn-sm" data-bk-del-don="${escapeHtml(d.donationId)}">🗑️</button>
+                      ` : ''}
+                    </div>
+                  </div>
+                `).join('')
           ) : ''}
+
           ${(state.breakdownTab === 1 || state.breakdownTab === 2) ? (
-            filteredExpenses.length === 0 && state.breakdownTab === 1 ? '<div class="empty-card">কোনো ইভেন্ট বা খরচের হিসাব নেই</div>' :
-            filteredExpenses.map((e) => `
-              <div class="history-row">
-                <div style="min-width:0;flex:1;">
-                  <div style="font-weight:700;font-size:14px;">${escapeHtml(e.title)}</div>
-                  <div style="font-size:12px;color:var(--text-secondary);">${escapeHtml(formatDateDisplay(e.date, e.month))} • ${escapeHtml(e.month)} ${escapeHtml(e.year)}</div>
-                </div>
-                <div style="display:flex;align-items:center;gap:4px;">
-                  <span class="red-text" style="font-weight:800;">- ${formatTaka(e.amount)}</span>
-                  ${isAdmin() ? `<button type="button" class="icon-btn-sm" data-bk-edit-exp="${escapeHtml(e.expenseId)}">✏️</button><button type="button" class="icon-btn-sm" data-bk-del-exp="${escapeHtml(e.expenseId)}">🗑️</button>` : ''}
-                </div>
-              </div>
-            `).join('')
+            filteredExpenses.length === 0 && state.breakdownTab === 1
+              ? '<div class="empty-card">কোনো ইভেন্ট বা খরচের হিসাব নেই</div>'
+              : filteredExpenses.map((e) => `
+                  <div class="history-row">
+                    <div style="min-width:0;flex:1;">
+                      <div style="font-weight:700;font-size:14px;">${escapeHtml(e.title)}</div>
+                      <div style="font-size:12px;color:var(--text-secondary);">${escapeHtml(formatDateDisplay(e.date, e.month))} • ${escapeHtml(e.month)} ${escapeHtml(e.year)}</div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:4px;">
+                      <span class="red-text" style="font-weight:800;">- ${formatTaka(e.amount)}</span>
+                      ${isAdmin() ? `
+                        <button type="button" class="icon-btn-sm" data-bk-edit-exp="${escapeHtml(e.expenseId)}">✏️</button>
+                        <button type="button" class="icon-btn-sm" data-bk-del-exp="${escapeHtml(e.expenseId)}">🗑️</button>
+                      ` : ''}
+                    </div>
+                  </div>
+                `).join('')
           ) : ''}
         </div>
       </div>
-      <div class="modal-footer"><button type="button" id="modal-bottom-close" class="btn btn-primary btn-full" style="margin-top:0;">বন্ধ করুন</button></div>
+
+      <div class="modal-footer">
+        <button type="button" id="modal-bottom-close" class="btn btn-primary btn-full" style="margin-top:0;">বন্ধ করুন</button>
+      </div>
     `);
 
     document.getElementById('modal-close-x').addEventListener('click', closeModal);
     document.getElementById('modal-bottom-close').addEventListener('click', closeModal);
-    document.querySelectorAll('[data-year]').forEach((btn) => btn.addEventListener('click', () => { state.filterYear = btn.getAttribute('data-year'); renderBreakdownModal(); }));
-    document.querySelectorAll('[data-month]').forEach((btn) => btn.addEventListener('click', () => { state.filterMonth = btn.getAttribute('data-month'); renderBreakdownModal(); }));
-    document.querySelectorAll('[data-tab]').forEach((btn) => btn.addEventListener('click', () => { state.breakdownTab = parseInt(btn.getAttribute('data-tab'), 10); renderBreakdownModal(); }));
+
+    document.querySelectorAll('[data-year]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.filterYear = btn.getAttribute('data-year');
+        renderBreakdownModal();
+      });
+    });
+
+    document.querySelectorAll('[data-month]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.filterMonth = btn.getAttribute('data-month');
+        renderBreakdownModal();
+      });
+    });
+
+    document.querySelectorAll('[data-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.breakdownTab = parseInt(btn.getAttribute('data-tab'), 10);
+        renderBreakdownModal();
+      });
+    });
+
     const dateInput = document.getElementById('filter-date-input');
     dateInput.addEventListener('input', () => {
       state.filterDate = dateInput.value;
       renderBreakdownModal();
+      // restore focus
       const nextInput = document.getElementById('filter-date-input');
-      if (nextInput) { nextInput.focus(); nextInput.setSelectionRange(nextInput.value.length, nextInput.value.length); }
+      if (nextInput) {
+        nextInput.focus();
+        nextInput.setSelectionRange(nextInput.value.length, nextInput.value.length);
+      }
     });
-    document.getElementById('reset-filter-btn').addEventListener('click', () => { state.filterYear = 'সকল'; state.filterMonth = 'সকল'; state.filterDate = ''; renderBreakdownModal(); });
+
+    document.getElementById('reset-filter-btn').addEventListener('click', () => {
+      state.filterYear = 'সকল';
+      state.filterMonth = 'সকল';
+      state.filterDate = '';
+      renderBreakdownModal();
+    });
+
     if (isAdmin()) {
-      document.querySelectorAll('[data-bk-edit-don]').forEach((btn) => btn.addEventListener('click', () => { const don = state.donations.find((x) => x.donationId === btn.getAttribute('data-bk-edit-don')); if (don) openEditDonationModal(don); }));
-      document.querySelectorAll('[data-bk-del-don]').forEach((btn) => btn.addEventListener('click', () => { const don = state.donations.find((x) => x.donationId === btn.getAttribute('data-bk-del-don')); if (don) openConfirmDeleteModal('ডোনেশন মুছে ফেলবেন?', `এই ${formatTaka(don.amount)} টাকার ডোনেশনটি মুছে ফেলতে চান?`, () => deleteDonation(don.donationId)); }));
-      document.querySelectorAll('[data-bk-edit-exp]').forEach((btn) => btn.addEventListener('click', () => { const exp = state.expenses.find((x) => x.expenseId === btn.getAttribute('data-bk-edit-exp')); if (exp) openExpenseModal(exp); }));
-      document.querySelectorAll('[data-bk-del-exp]').forEach((btn) => btn.addEventListener('click', () => { const exp = state.expenses.find((x) => x.expenseId === btn.getAttribute('data-bk-del-exp')); if (exp) openConfirmDeleteModal('অনুদান এন্ট্রি মুছবেন?', `আপনি কি '${exp.title}' অনুদান পোস্টটি মুছে ফেলতে চান?`, () => deleteExpense(exp.expenseId)); }));
+      document.querySelectorAll('[data-bk-edit-don]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const don = state.donations.find((x) => x.donationId === btn.getAttribute('data-bk-edit-don'));
+          if (don) openEditDonationModal(don);
+        });
+      });
+      document.querySelectorAll('[data-bk-del-don]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const don = state.donations.find((x) => x.donationId === btn.getAttribute('data-bk-del-don'));
+          if (don) {
+            openConfirmDeleteModal('ডোনেশন মুছে ফেলবেন?', `এই ${formatTaka(don.amount)} টাকার ডোনেশনটি মুছে ফেলতে চান?`, () => deleteDonation(don.donationId));
+          }
+        });
+      });
+      document.querySelectorAll('[data-bk-edit-exp]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const exp = state.expenses.find((x) => x.expenseId === btn.getAttribute('data-bk-edit-exp'));
+          if (exp) openExpenseModal(exp);
+        });
+      });
+      document.querySelectorAll('[data-bk-del-exp]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const exp = state.expenses.find((x) => x.expenseId === btn.getAttribute('data-bk-del-exp'));
+          if (exp) {
+            openConfirmDeleteModal('অনুদান এন্ট্রি মুছবেন?', `আপনি কি '${exp.title}' অনুদান পোস্টটি মুছে ফেলতে চান?`, () => deleteExpense(exp.expenseId));
+          }
+        });
+      });
     }
   }
 
@@ -1273,35 +1697,113 @@
     const generatedId = `MEM-${Date.now()}`;
     state.members = [...state.members, { memberId: generatedId, name, fatherName, mobile, totalDeposit: 0 }];
     persistLocalCache();
-    postAction({ action: 'addMember', MemberID: generatedId, id: generatedId, memberId: generatedId, Name: name, name, FatherName: fatherName, fatherName, Mobile: mobile, mobile }, 'সদস্য যোগ করা হচ্ছে...').catch(() => {});
+    postAction({
+      action: 'addMember',
+      MemberID: generatedId,
+      id: generatedId,
+      memberId: generatedId,
+      Name: name,
+      name,
+      FatherName: fatherName,
+      fatherName,
+      Mobile: mobile,
+      mobile
+    }, 'সদস্য যোগ করা হচ্ছে...').catch(() => {});
   }
 
   function editMember(id, name, fatherName, mobile) {
     state.members = state.members.map((m) => (m.memberId === id ? { ...m, name, fatherName, mobile } : m));
     persistLocalCache();
-    postAction({ action: 'editMember', MemberID: id, id, memberId: id, Name: name, name, FatherName: fatherName, fatherName, Mobile: mobile, mobile }, 'সদস্য তথ্য আপডেট হচ্ছে...').catch(() => {});
+    postAction({
+      action: 'editMember',
+      MemberID: id,
+      id,
+      memberId: id,
+      Name: name,
+      name,
+      FatherName: fatherName,
+      fatherName,
+      Mobile: mobile,
+      mobile
+    }, 'সদস্য তথ্য আপডেট হচ্ছে...').catch(() => {});
   }
 
   function deleteMember(id) {
     state.members = state.members.filter((m) => m.memberId !== id);
     persistLocalCache();
-    postAction({ action: 'deleteMember', MemberID: id, id, memberId: id }, 'সদস্য মুছে ফেলা হচ্ছে...').catch(() => {});
+    postAction({
+      action: 'deleteMember',
+      MemberID: id,
+      id,
+      memberId: id
+    }, 'সদস্য মুছে ফেলা হচ্ছে...').catch(() => {});
   }
 
   function addDonation(member, amount, date, month, year, donorName = '') {
     const generatedId = `DON-${Date.now()}`;
-    state.donations = [...state.donations, { donationId: generatedId, date, month, year, memberId: member.memberId, memberName: member.name, amount, donorName }];
-    state.members = state.members.map((m) => (m.memberId === member.memberId ? { ...m, totalDeposit: (Number(m.totalDeposit) || 0) + amount } : m));
+    state.donations = [...state.donations, {
+      donationId: generatedId,
+      date,
+      month,
+      year,
+      memberId: member.memberId,
+      memberName: member.name,
+      amount,
+      donorName
+    }];
+    state.members = state.members.map((m) => (
+      m.memberId === member.memberId ? { ...m, totalDeposit: (Number(m.totalDeposit) || 0) + amount } : m
+    ));
     persistLocalCache();
-    postAction({ action: 'addDonation', DonationID: generatedId, id: generatedId, donationId: generatedId, MemberID: member.memberId, memberId: member.memberId, MemberName: member.name, memberName: member.name, Amount: amount, amount, Date: date, date, Month: month, month, Year: year, year, DonorName: donorName, donorName }, 'ডোনেশন জমা হচ্ছে...').catch(() => {});
+    postAction({
+      action: 'addDonation',
+      DonationID: generatedId,
+      id: generatedId,
+      donationId: generatedId,
+      MemberID: member.memberId,
+      memberId: member.memberId,
+      MemberName: member.name,
+      memberName: member.name,
+      Amount: amount,
+      amount,
+      Date: date,
+      date,
+      Month: month,
+      month,
+      Year: year,
+      year,
+      DonorName: donorName,
+      donorName
+    }, 'ডোনেশন জমা হচ্ছে...').catch(() => {});
   }
 
   function editDonation(id, memberId, memberName, amount, date, month, year, donorName = '') {
-    state.donations = state.donations.map((d) => (d.donationId === id ? { ...d, amount, date, month, year, memberId, memberName, donorName } : d));
+    state.donations = state.donations.map((d) => (
+      d.donationId === id ? { ...d, amount, date, month, year, memberId, memberName, donorName } : d
+    ));
     const memberTotal = state.donations.filter((d) => d.memberId === memberId).reduce((s, d) => s + d.amount, 0);
     state.members = state.members.map((m) => (m.memberId === memberId ? { ...m, totalDeposit: memberTotal } : m));
     persistLocalCache();
-    postAction({ action: 'editDonation', DonationID: id, id, donationId: id, MemberID: memberId, memberId, MemberName: memberName, memberName, Amount: amount, amount, Date: date, date, Month: month, month, Year: year, year, DonorName: donorName, donorName }, 'ডোনেশন আপডেট হচ্ছে...').catch(() => {});
+    postAction({
+      action: 'editDonation',
+      DonationID: id,
+      id,
+      donationId: id,
+      MemberID: memberId,
+      memberId,
+      MemberName: memberName,
+      memberName,
+      Amount: amount,
+      amount,
+      Date: date,
+      date,
+      Month: month,
+      month,
+      Year: year,
+      year,
+      DonorName: donorName,
+      donorName
+    }, 'ডোনেশন আপডেট হচ্ছে...').catch(() => {});
   }
 
   function deleteDonation(id) {
@@ -1312,66 +1814,165 @@
       state.members = state.members.map((m) => (m.memberId === target.memberId ? { ...m, totalDeposit: memberTotal } : m));
     }
     persistLocalCache();
-    postAction({ action: 'deleteDonation', DonationID: id, id, donationId: id }, 'ডোনেশন মুছে ফেলা হচ্ছে...').catch(() => {});
+    postAction({
+      action: 'deleteDonation',
+      DonationID: id,
+      id,
+      donationId: id
+    }, 'ডোনেশন মুছে ফেলা হচ্ছে...').catch(() => {});
   }
 
   function addExpense(title, description, amount, date, month, year) {
     const generatedId = `EXP-${Date.now()}`;
     state.expenses = [{ expenseId: generatedId, title, description, amount, date, month, year }, ...state.expenses];
     persistLocalCache();
-    postAction({ action: 'addExpense', ExpenseID: generatedId, id: generatedId, expenseId: generatedId, Title: title, title, Description: description, description, Amount: amount, amount, Date: date, date, Month: month, month, Year: year, year }, 'অনুদান / খরচ যোগ করা হচ্ছে...').catch(() => {});
+    postAction({
+      action: 'addExpense',
+      ExpenseID: generatedId,
+      id: generatedId,
+      expenseId: generatedId,
+      Title: title,
+      title,
+      Description: description,
+      description,
+      Amount: amount,
+      amount,
+      Date: date,
+      date,
+      Month: month,
+      month,
+      Year: year,
+      year
+    }, 'অনুদান / খরচ যোগ করা হচ্ছে...').catch(() => {});
   }
 
   function editExpense(id, title, description, amount, date, month, year) {
-    state.expenses = state.expenses.map((e) => (e.expenseId === id ? { ...e, title, description, amount, date, month, year } : e));
+    state.expenses = state.expenses.map((e) => (
+      e.expenseId === id ? { ...e, title, description, amount, date, month, year } : e
+    ));
     persistLocalCache();
-    postAction({ action: 'editExpense', ExpenseID: id, id, expenseId: id, Title: title, title, Description: description, description, Amount: amount, amount, Date: date, date, Month: month, month, Year: year, year }, 'অনুদান আপডেট হচ্ছে...').catch(() => {});
+    postAction({
+      action: 'editExpense',
+      ExpenseID: id,
+      id,
+      expenseId: id,
+      Title: title,
+      title,
+      Description: description,
+      description,
+      Amount: amount,
+      amount,
+      Date: date,
+      date,
+      Month: month,
+      month,
+      Year: year,
+      year
+    }, 'অনুদান আপডেট হচ্ছে...').catch(() => {});
   }
 
   function deleteExpense(id) {
     state.expenses = state.expenses.filter((e) => e.expenseId !== id);
     persistLocalCache();
-    postAction({ action: 'deleteExpense', ExpenseID: id, id, expenseId: id }, 'অনুদান মুছে ফেলা হচ্ছে...').catch(() => {});
+    postAction({
+      action: 'deleteExpense',
+      ExpenseID: id,
+      id,
+      expenseId: id
+    }, 'অনুদান মুছে ফেলা হচ্ছে...').catch(() => {});
   }
 
+  // --- POLL CRUD & VOTE ---
   function addPoll(title, description) {
     const generatedId = `POLL-${Date.now()}`;
     const def = getCurrentDateStrings();
-    state.polls = [...state.polls, { pollId: generatedId, title, description, yesVotes: 0, noVotes: 0, date: def.date }];
+    state.polls = [...state.polls, {
+      pollId: generatedId,
+      title,
+      description,
+      yesVotes: 0,
+      noVotes: 0,
+      date: def.date
+    }];
     persistLocalCache();
-    postAction({ action: 'addPoll', PollID: generatedId, id: generatedId, pollId: generatedId, Title: title, title, Description: description, description, Date: def.date, date: def.date }, 'নতুন ভোট চালু হচ্ছে...').catch(() => {});
+    postAction({
+      action: 'addPoll',
+      PollID: generatedId,
+      id: generatedId,
+      pollId: generatedId,
+      Title: title,
+      title,
+      Description: description,
+      description,
+      Date: def.date,
+      date: def.date
+    }, 'নতুন ভোট চালু হচ্ছে...').catch(() => {});
   }
 
   function editPoll(id, title, description) {
     state.polls = state.polls.map((p) => (p.pollId === id ? { ...p, title, description } : p));
     persistLocalCache();
-    postAction({ action: 'editPoll', PollID: id, id, pollId: id, Title: title, title, Description: description, description }, 'ভোট আপডেট হচ্ছে...').catch(() => {});
+    postAction({
+      action: 'editPoll',
+      PollID: id,
+      id,
+      pollId: id,
+      Title: title,
+      title,
+      Description: description,
+      description
+    }, 'ভোট আপডেট হচ্ছে...').catch(() => {});
   }
 
   function deletePoll(id) {
     state.polls = state.polls.filter((p) => p.pollId !== id);
     persistLocalCache();
-    postAction({ action: 'deletePoll', PollID: id, id, pollId: id }, 'ভোট মুছে ফেলা হচ্ছে...').catch(() => {});
+    postAction({
+      action: 'deletePoll',
+      PollID: id,
+      id,
+      pollId: id
+    }, 'ভোট মুছে ফেলা হচ্ছে...').catch(() => {});
   }
 
   function castPollVote(poll, choice) {
-    if (state.votedPolls[poll.pollId]) { showToast('আপনি ইতিমধ্যেই এই বিষয়ে ভোট দিয়েছেন'); return; }
+    if (state.votedPolls[poll.pollId]) {
+      showToast('আপনি ইতিমধ্যেই এই বিষয়ে ভোট দিয়েছেন');
+      return;
+    }
+
     state.votedPolls[poll.pollId] = choice;
     saveJsonStorage(STORAGE.VOTED_POLLS, state.votedPolls);
-    state.polls = state.polls.map((p) => p.pollId === poll.pollId ? {
-      ...p,
-      yesVotes: choice === 'yes' ? (Number(p.yesVotes) || 0) + 1 : (Number(p.yesVotes) || 0),
-      noVotes: choice === 'no' ? (Number(p.noVotes) || 0) + 1 : (Number(p.noVotes) || 0)
-    } : p);
+
+    state.polls = state.polls.map((p) => {
+      if (p.pollId === poll.pollId) {
+        return {
+          ...p,
+          yesVotes: choice === 'yes' ? (Number(p.yesVotes) || 0) + 1 : (Number(p.yesVotes) || 0),
+          noVotes: choice === 'no' ? (Number(p.noVotes) || 0) + 1 : (Number(p.noVotes) || 0)
+        };
+      }
+      return p;
+    });
     persistLocalCache();
-    postAction({ action: 'votePoll', PollID: poll.pollId, id: poll.pollId, pollId: poll.pollId, choice }, 'আপনার ভোট জমা হচ্ছে...').catch(() => {});
+
+    postAction({
+      action: 'votePoll',
+      PollID: poll.pollId,
+      id: poll.pollId,
+      pollId: poll.pollId,
+      choice
+    }, 'আপনার ভোট জমা হচ্ছে...').catch(() => {});
   }
 
   // ==================== CLIPBOARD COPY ====================
   function copyBkashNumber() {
     const onCopied = () => showToast('নম্বর কপি হয়েছে');
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(BKASH_NUMBER).then(onCopied).catch(() => { fallbackCopyText(BKASH_NUMBER); onCopied(); });
+      navigator.clipboard.writeText(BKASH_NUMBER).then(onCopied).catch(() => {
+        fallbackCopyText(BKASH_NUMBER);
+        onCopied();
+      });
     } else {
       fallbackCopyText(BKASH_NUMBER);
       onCopied();
@@ -1389,500 +1990,37 @@
     document.body.removeChild(ta);
   }
 
-  // ==================== PEERJS AUDIO VOICE ROOM (পাটওয়ারী সংসদ) ====================
-  const voice = {
-    peer: null,
-    localStream: null,
-    isHost: false,
-    myName: '',
-    isMuted: false,
-    isSpeakerOn: true,
-    isHandRaised: false,
-    isGlobalMuted: false,
-    allowedByHost: false,
-    connections: new Map(),
-    hostConn: null,
-    calls: new Map(),
-    participants: []
-  };
-
-  function setLobbyMeetingState(isActive) {
-    const createBtn = document.getElementById('voice-create-btn');
-    const joinBtn = document.getElementById('voice-join-btn');
-    const statusEl = document.getElementById('voice-room-status');
-
-    if (createBtn) {
-      if (isActive) createBtn.classList.add('hidden');
-      else createBtn.classList.remove('hidden');
-    }
-    if (joinBtn) {
-      if (isActive) {
-        joinBtn.classList.remove('hidden');
-        joinBtn.textContent = 'Join Meeting (মিটিং চলমান)';
-      } else {
-        joinBtn.classList.add('hidden');
-      }
-    }
-    if (statusEl && !voice.peer) {
-      statusEl.textContent = isActive
-        ? 'একটি মিটিং বর্তমানে চলমান আছে — শুধু জয়েন করুন'
-        : 'অডিও ভয়েস রুম — নতুন মিটিং শুরু করুন';
-    }
-  }
-
-  function checkIfMeetingIsActive() {
-    if (typeof Peer === 'undefined') return;
-    const statusEl = document.getElementById('voice-room-status');
-    if (statusEl) statusEl.textContent = 'মিটিংয়ের অবস্থা যাচাই হচ্ছে...';
-
-    // Temporarily try to claim the fixed host ID to see if someone already owns it.
-    let probePeer = null;
-    let settled = false;
-
-    const finish = (active) => {
-      if (settled) return;
-      settled = true;
-      try { if (probePeer) probePeer.destroy(); } catch (_) {}
-      setLobbyMeetingState(active);
-    };
-
-    try {
-      probePeer = new Peer(VOICE_HOST_PEER_ID, {
-        config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }
-      });
-      probePeer.on('open', () => {
-        // ID is free -> no active meeting right now
-        finish(false);
-      });
-      probePeer.on('error', (err) => {
-        if (err && err.type === 'unavailable-id') {
-          // ID is taken -> meeting is active!
-          finish(true);
-        } else {
-          // Unknown error -> allow user to try either
-          settled = true;
-          try { probePeer.destroy(); } catch (_) {}
-          document.getElementById('voice-create-btn')?.classList.remove('hidden');
-          document.getElementById('voice-join-btn')?.classList.remove('hidden');
-          if (statusEl) statusEl.textContent = 'অডিও ভয়েস রুম';
-        }
-      });
-      setTimeout(() => {
-        if (!settled) finish(false);
-      }, 4500);
-    } catch (_) {
-      finish(false);
-    }
-  }
-
+  // ==================== IN-APP MEETING MODAL (পাটওয়ারী সংসদ) ====================
   function openMeetingModal() {
-    const backdrop = document.getElementById('voice-room-backdrop');
-    if (!backdrop) return;
+    const backdrop = document.getElementById('meeting-modal-backdrop');
+    const container = document.getElementById('meeting-iframe-container');
+    if (!backdrop || !container) return;
+
+    container.innerHTML = '';
+    const iframe = document.createElement('iframe');
+    iframe.src = JITSI_MEET_URL;
+    iframe.className = 'meeting-iframe';
+    iframe.title = 'পাটওয়ারী সংসদ লাইভ মিটিং';
+    iframe.setAttribute('allow', 'camera; microphone; fullscreen; display-capture; autoplay');
+    iframe.setAttribute('allowfullscreen', 'true');
+    container.appendChild(iframe);
+
     backdrop.classList.remove('hidden');
-    if (!voice.peer) {
-      document.getElementById('voice-lobby-view')?.classList.remove('hidden');
-      document.getElementById('voice-active-view')?.classList.add('hidden');
-      const errEl = document.getElementById('voice-lobby-error');
-      if (errEl) errEl.classList.add('hidden');
-      checkIfMeetingIsActive();
-    }
   }
 
-  function closeLobbyModal() {
-    if (voice.peer) leaveVoiceRoom(false);
-    else document.getElementById('voice-room-backdrop')?.classList.add('hidden');
-  }
-
-  function showVoiceLobbyError(msg) {
-    const el = document.getElementById('voice-lobby-error');
-    if (!el) return;
-    el.textContent = msg;
-    el.classList.remove('hidden');
-  }
-
-  function showVoiceAlert(msg) {
-    const el = document.getElementById('voice-alert-strip');
-    if (!el) return;
-    el.textContent = msg;
-    el.classList.remove('hidden');
-    setTimeout(() => { if (el.textContent === msg) el.classList.add('hidden'); }, 5000);
-  }
-
-  async function requestMicStream() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      throw new Error('আপনার ব্রাউজার মাইক্রোফোন সাপোর্ট করে না');
-    }
-    return navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-  }
-
-  function attachRemoteAudio(peerId, stream) {
-    const pool = document.getElementById('voice-audio-pool');
-    if (!pool) return;
-    let audio = document.getElementById(`vaudio-${peerId}`);
-    if (!audio) {
-      audio = document.createElement('audio');
-      audio.id = `vaudio-${peerId}`;
-      audio.autoplay = true;
-      audio.playsInline = true;
-      pool.appendChild(audio);
-    }
-    audio.srcObject = stream;
-    audio.volume = voice.isSpeakerOn ? 1 : 0.25;
-    audio.play().catch(() => {});
-  }
-
-  function removeRemoteAudio(peerId) {
-    const audio = document.getElementById(`vaudio-${peerId}`);
-    if (audio) { audio.srcObject = null; audio.remove(); }
-  }
-
-  function enterActiveVoiceUI() {
-    document.getElementById('voice-lobby-view')?.classList.add('hidden');
-    document.getElementById('voice-active-view')?.classList.remove('hidden');
-    document.getElementById('voice-host-controls')?.classList.toggle('hidden', !voice.isHost);
-    document.getElementById('voice-hand-btn')?.classList.toggle('hidden', voice.isHost);
-    document.getElementById('voice-room-status').textContent = voice.isHost ? 'আপনি এই মিটিংয়ের হোস্ট' : 'লাইভ অডিও কলে যুক্ত আছেন';
-    updateVoiceControlButtons();
-    renderVoiceParticipants();
-  }
-
-  function updateVoiceControlButtons() {
-    const micBtn = document.getElementById('voice-mic-btn');
-    const micIcon = document.getElementById('voice-mic-icon');
-    const micLabel = document.getElementById('voice-mic-label');
-    const lockedByHost = !voice.isHost && voice.isGlobalMuted && !voice.allowedByHost;
-
-    if (voice.localStream) {
-      voice.localStream.getAudioTracks().forEach((t) => { t.enabled = !voice.isMuted && !lockedByHost; });
-    }
-
-    if (micBtn && micIcon && micLabel) {
-      const effectivelyMuted = voice.isMuted || lockedByHost;
-      micBtn.classList.toggle('muted', effectivelyMuted);
-      micBtn.disabled = lockedByHost;
-      micIcon.textContent = lockedByHost ? '🔒' : (effectivelyMuted ? '🔇' : '🎙️');
-      micLabel.textContent = lockedByHost ? 'লক (মিউট)' : (effectivelyMuted ? 'মাইক বন্ধ' : 'মাইক চালু');
-    }
-
-    const spBtn = document.getElementById('voice-speaker-btn');
-    const spIcon = document.getElementById('voice-speaker-icon');
-    const spLabel = document.getElementById('voice-speaker-label');
-    if (spBtn && spIcon && spLabel) {
-      spBtn.classList.toggle('active', voice.isSpeakerOn);
-      spIcon.textContent = voice.isSpeakerOn ? '🔊' : '🔈';
-      spLabel.textContent = voice.isSpeakerOn ? 'স্পিকার অন' : 'স্পিকার কম';
-    }
-
-    const handBtn = document.getElementById('voice-hand-btn');
-    const handLabel = document.getElementById('voice-hand-label');
-    if (handBtn && handLabel) {
-      handBtn.classList.toggle('hand-active', voice.isHandRaised);
-      handLabel.textContent = voice.isHandRaised ? 'হাত নামান' : 'হ্যান্ড রেইজ';
-    }
-  }
-
-  function renderVoiceParticipants() {
-    const list = document.getElementById('voice-participants-list');
-    const countEl = document.getElementById('voice-participant-count');
-    if (!list || !countEl) return;
-
-    countEl.textContent = toBengaliNumber(voice.participants.length);
-    list.innerHTML = voice.participants.map((p) => {
-      const isMe = voice.peer && p.id === voice.peer.id;
-      const locked = !p.isHost && voice.isGlobalMuted && !p.allowedByHost;
-      const muted = p.isMuted || locked;
-      return `
-        <div class="voice-participant-row ${p.isHandRaised ? 'is-hand-raised' : ''}">
-          <div class="vp-left">
-            <div class="vp-avatar">${p.isHost ? '👑' : '👤'}</div>
-            <div class="vp-info">
-              <div class="vp-name-row">
-                <span class="vp-name">${escapeHtml(p.name)}${isMe ? ' (আপনি)' : ''}</span>
-                ${p.isHost ? '<span class="vp-badge vp-badge-host">হোস্ট</span>' : ''}
-                ${p.isHandRaised ? '<span class="vp-badge vp-badge-hand">✋ হাত তুলেছেন</span>' : ''}
-              </div>
-              <div class="vp-status">${muted ? '🔇 মিউট' : '🎙️ কথা বলতে পারবেন'}</div>
-            </div>
-          </div>
-          <div class="vp-actions">
-            ${(voice.isHost && !p.isHost) ? `
-              ${locked || p.isMuted
-                ? `<button type="button" class="vp-host-btn allow" data-allow-peer="${escapeHtml(p.id)}">আনমিউট</button>`
-                : `<button type="button" class="vp-host-btn mute" data-mute-peer="${escapeHtml(p.id)}">মিউট</button>`
-              }
-              ${p.isHandRaised ? `<button type="button" class="vp-host-btn" data-lower-peer="${escapeHtml(p.id)}">হাত নামান</button>` : ''}
-            ` : ''}
-          </div>
-        </div>
-      `;
-    }).join('');
-
-    if (voice.isHost) {
-      list.querySelectorAll('[data-allow-peer]').forEach((btn) => btn.addEventListener('click', () => hostToggleParticipantMute(btn.getAttribute('data-allow-peer'), false)));
-      list.querySelectorAll('[data-mute-peer]').forEach((btn) => btn.addEventListener('click', () => hostToggleParticipantMute(btn.getAttribute('data-mute-peer'), true)));
-      list.querySelectorAll('[data-lower-peer]').forEach((btn) => btn.addEventListener('click', () => hostLowerHand(btn.getAttribute('data-lower-peer'))));
-    }
-  }
-
-  function broadcastRoomState() {
-    if (!voice.isHost) return;
-    const msg = { type: 'roomState', isGlobalMuted: voice.isGlobalMuted, participants: voice.participants };
-    voice.connections.forEach((conn) => { try { if (conn.open) conn.send(msg); } catch (_) {} });
-    renderVoiceParticipants();
-  }
-
-  function hostToggleParticipantMute(peerId, shouldMute) {
-    voice.participants = voice.participants.map((p) => p.id === peerId ? { ...p, isMuted: shouldMute, allowedByHost: !shouldMute, isHandRaised: shouldMute ? p.isHandRaised : false } : p);
-    const conn = voice.connections.get(peerId);
-    if (conn && conn.open) conn.send({ type: shouldMute ? 'forceMute' : 'allowSpeak' });
-    broadcastRoomState();
-  }
-
-  function hostLowerHand(peerId) {
-    voice.participants = voice.participants.map((p) => (p.id === peerId ? { ...p, isHandRaised: false } : p));
-    const conn = voice.connections.get(peerId);
-    if (conn && conn.open) conn.send({ type: 'lowerHand' });
-    broadcastRoomState();
-  }
-
-  async function startVoiceAsHost() {
-    const nameInput = document.getElementById('voice-user-name');
-    const name = (nameInput?.value || '').trim();
-    if (!name) { showVoiceLobbyError('মিটিংয়ে যোগ দিতে অবশ্যই আপনার নাম লিখুন'); return; }
-    if (typeof Peer === 'undefined') { showVoiceLobbyError('অডিও সিস্টেম লোড হচ্ছে, কয়েক সেকেন্ড পর আবার চেষ্টা করুন'); return; }
-
-    try {
-      voice.localStream = await requestMicStream();
-    } catch (err) {
-      showVoiceLobbyError('মাইক্রোফোন পারমিশন পাওয়া যায়নি: অনুগ্রহ করে মাইক্রোফোন Allow করুন');
-      return;
-    }
-
-    voice.isHost = true;
-    voice.myName = name;
-    voice.isMuted = false;
-    voice.isGlobalMuted = false;
-    voice.isHandRaised = false;
-    voice.allowedByHost = true;
-
-    const peer = new Peer(VOICE_HOST_PEER_ID, {
-      config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }
-    });
-    voice.peer = peer;
-
-    peer.on('open', (id) => {
-      voice.participants = [{ id, name, isHost: true, isMuted: false, isHandRaised: false, allowedByHost: true }];
-      enterActiveVoiceUI();
-    });
-
-    peer.on('connection', (conn) => {
-      voice.connections.set(conn.peer, conn);
-      conn.on('data', (data) => {
-        if (!data || !data.type) return;
-        if (data.type === 'join') {
-          if (!voice.participants.some((p) => p.id === conn.peer)) {
-            voice.participants.push({
-              id: conn.peer, name: data.name || 'সদস্য', isHost: false,
-              isMuted: voice.isGlobalMuted, isHandRaised: false, allowedByHost: !voice.isGlobalMuted
-            });
-          }
-          broadcastRoomState();
-        } else if (data.type === 'muteChange') {
-          voice.participants = voice.participants.map((p) => (p.id === conn.peer ? { ...p, isMuted: !!data.isMuted } : p));
-          broadcastRoomState();
-        } else if (data.type === 'handRaise') {
-          voice.participants = voice.participants.map((p) => (p.id === conn.peer ? { ...p, isHandRaised: !!data.isHandRaised } : p));
-          if (data.isHandRaised) {
-            const person = voice.participants.find((p) => p.id === conn.peer);
-            const alertMsg = `✋ ${person?.name || 'একজন সদস্য'} কথা বলার অনুমতি চাচ্ছেন`;
-            showVoiceAlert(alertMsg);
-            voice.connections.forEach((c) => { try { if (c.open) c.send({ type: 'alert', message: alertMsg }); } catch (_) {} });
-          }
-          broadcastRoomState();
-        }
-      });
-      conn.on('close', () => {
-        voice.connections.delete(conn.peer);
-        voice.calls.delete(conn.peer);
-        voice.participants = voice.participants.filter((p) => p.id !== conn.peer);
-        removeRemoteAudio(conn.peer);
-        broadcastRoomState();
-      });
-    });
-
-    peer.on('call', (call) => {
-      call.answer(voice.localStream);
-      voice.calls.set(call.peer, call);
-      call.on('stream', (remoteStream) => attachRemoteAudio(call.peer, remoteStream));
-      call.on('close', () => removeRemoteAudio(call.peer));
-    });
-
-    peer.on('error', (err) => {
-      if (err && err.type === 'unavailable-id') {
-        showVoiceLobbyError('একটি মিটিং ইতিমধ্যেই চলমান আছে! শুধু "Join Meeting" বাটনে ক্লিক করুন।');
-        setLobbyMeetingState(true);
-      } else {
-        showVoiceLobbyError('মিটিং শুরু করতে সমস্যা হয়েছে: ' + (err.message || err.type));
-      }
-      leaveVoiceRoom(true);
-    });
-  }
-
-  async function joinVoiceMeeting() {
-    const nameInput = document.getElementById('voice-user-name');
-    const name = (nameInput?.value || '').trim();
-    if (!name) { showVoiceLobbyError('মিটিংয়ে যোগ দিতে অবশ্যই আপনার নাম লিখুন'); return; }
-    if (typeof Peer === 'undefined') { showVoiceLobbyError('অডিও সিস্টেম লোড হচ্ছে, কয়েক সেকেন্ড পর আবার চেষ্টা করুন'); return; }
-
-    try {
-      voice.localStream = await requestMicStream();
-    } catch (err) {
-      showVoiceLobbyError('মাইক্রোফোন পারমিশন পাওয়া যায়নি: অনুগ্রহ করে মাইক্রোফোন Allow করুন');
-      return;
-    }
-
-    voice.isHost = false;
-    voice.myName = name;
-    voice.isMuted = false;
-    voice.isGlobalMuted = false;
-    voice.isHandRaised = false;
-    voice.allowedByHost = false;
-
-    const peer = new Peer({ config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] } });
-    voice.peer = peer;
-
-    peer.on('open', () => {
-      const conn = peer.connect(VOICE_HOST_PEER_ID, { reliable: true });
-      voice.hostConn = conn;
-
-      conn.on('open', () => {
-        conn.send({ type: 'join', name });
-        const call = peer.call(VOICE_HOST_PEER_ID, voice.localStream);
-        voice.calls.set(VOICE_HOST_PEER_ID, call);
-        call.on('stream', (remoteStream) => attachRemoteAudio(VOICE_HOST_PEER_ID, remoteStream));
-        enterActiveVoiceUI();
-      });
-
-      conn.on('data', (data) => {
-        if (!data || !data.type) return;
-        if (data.type === 'roomState') {
-          voice.isGlobalMuted = !!data.isGlobalMuted;
-          voice.participants = Array.isArray(data.participants) ? data.participants : [];
-          const me = voice.participants.find((p) => p.id === voice.peer?.id);
-          if (me) {
-            voice.allowedByHost = !!me.allowedByHost;
-            voice.isHandRaised = !!me.isHandRaised;
-            if (voice.isGlobalMuted && !voice.allowedByHost) voice.isMuted = true;
-          }
-          updateVoiceControlButtons();
-          renderVoiceParticipants();
-        } else if (data.type === 'forceMute') {
-          voice.isMuted = true;
-          voice.allowedByHost = false;
-          updateVoiceControlButtons();
-          showVoiceAlert('🔇 হোস্ট আপনার মাইক্রোফোন মিউট করেছেন');
-        } else if (data.type === 'allowSpeak') {
-          voice.isMuted = false;
-          voice.allowedByHost = true;
-          voice.isHandRaised = false;
-          updateVoiceControlButtons();
-          showVoiceAlert('🎙️ হোস্ট আপনাকে কথা বলার অনুমতি দিয়েছেন');
-        } else if (data.type === 'lowerHand') {
-          voice.isHandRaised = false;
-          updateVoiceControlButtons();
-        } else if (data.type === 'alert' && data.message) {
-          showVoiceAlert(data.message);
-        } else if (data.type === 'endMeeting') {
-          showToast('হোস্ট মিটিংটি শেষ করেছেন');
-          leaveVoiceRoom(false);
-        }
-      });
-
-      conn.on('close', () => {
-        showToast('হোস্টের সাথে সংযোগ বিচ্ছিন্ন হয়েছে');
-        leaveVoiceRoom(false);
-      });
-    });
-
-    peer.on('error', () => {
-      showVoiceLobbyError('কোনো চলমান মিটিং পাওয়া যায়নি।');
-      setLobbyMeetingState(false);
-      leaveVoiceRoom(true);
-    });
-  }
-
-  function leaveVoiceRoom(keepBackdropOpen = false) {
-    if (voice.isHost) {
-      voice.connections.forEach((conn) => { try { if (conn.open) conn.send({ type: 'endMeeting' }); } catch (_) {} });
-    }
-    if (voice.localStream) {
-      voice.localStream.getTracks().forEach((t) => t.stop());
-      voice.localStream = null;
-    }
-    voice.calls.forEach((c) => { try { c.close(); } catch (_) {} });
-    voice.calls.clear();
-    voice.connections.forEach((c) => { try { c.close(); } catch (_) {} });
-    voice.connections.clear();
-    if (voice.hostConn) { try { voice.hostConn.close(); } catch (_) {} voice.hostConn = null; }
-    if (voice.peer) { try { voice.peer.destroy(); } catch (_) {} voice.peer = null; }
-
-    const pool = document.getElementById('voice-audio-pool');
-    if (pool) pool.innerHTML = '';
-
-    voice.isHost = false;
-    voice.participants = [];
-    voice.isHandRaised = false;
-    voice.isMuted = false;
-
-    document.getElementById('voice-active-view')?.classList.add('hidden');
-    document.getElementById('voice-lobby-view')?.classList.remove('hidden');
-    if (!keepBackdropOpen) {
-      document.getElementById('voice-room-backdrop')?.classList.add('hidden');
-    } else {
-      checkIfMeetingIsActive();
-    }
-  }
-
-  function toggleVoiceMic() {
-    if (!voice.isHost && voice.isGlobalMuted && !voice.allowedByHost) {
-      showToast('হোস্ট সবার মাইক্রোফোন লক করে রেখেছেন। কথা বলতে "হ্যান্ড রেইজ" করুন।');
-      return;
-    }
-    voice.isMuted = !voice.isMuted;
-    updateVoiceControlButtons();
-    if (voice.isHost) {
-      voice.participants = voice.participants.map((p) => (p.id === voice.peer?.id ? { ...p, isMuted: voice.isMuted } : p));
-      broadcastRoomState();
-    } else if (voice.hostConn && voice.hostConn.open) {
-      voice.hostConn.send({ type: 'muteChange', isMuted: voice.isMuted });
-    }
-  }
-
-  function toggleVoiceSpeaker() {
-    voice.isSpeakerOn = !voice.isSpeakerOn;
-    document.querySelectorAll('#voice-audio-pool audio').forEach((audio) => { audio.volume = voice.isSpeakerOn ? 1 : 0.25; });
-    updateVoiceControlButtons();
-  }
-
-  function toggleHandRaise() {
-    if (voice.isHost) return;
-    voice.isHandRaised = !voice.isHandRaised;
-    updateVoiceControlButtons();
-    if (voice.hostConn && voice.hostConn.open) voice.hostConn.send({ type: 'handRaise', isHandRaised: voice.isHandRaised });
-  }
-
-  function hostMuteAll(shouldMuteAll) {
-    if (!voice.isHost) return;
-    voice.isGlobalMuted = shouldMuteAll;
-    voice.participants = voice.participants.map((p) => p.isHost ? p : { ...p, isMuted: shouldMuteAll, allowedByHost: !shouldMuteAll });
-    voice.connections.forEach((conn) => { try { if (conn.open) conn.send({ type: shouldMuteAll ? 'forceMute' : 'allowSpeak' }); } catch (_) {} });
-    broadcastRoomState();
-    showVoiceAlert(shouldMuteAll ? '🔇 সবার মাইক্রোফোন লক করে মিউট করা হয়েছে' : '🎙️ সবার জন্য মাইক্রোফোন উন্মুক্ত করা হয়েছে');
+  function closeMeetingModal() {
+    const backdrop = document.getElementById('meeting-modal-backdrop');
+    const container = document.getElementById('meeting-iframe-container');
+    if (backdrop) backdrop.classList.add('hidden');
+    if (container) container.innerHTML = '';
   }
 
   // ==================== PWA INSTALL PROMPT & SERVICE WORKER ====================
   function isRunningStandalone() {
-    return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+    return (
+      window.matchMedia('(display-mode: standalone)').matches ||
+      window.navigator.standalone === true
+    );
   }
 
   function isIosDevice() {
@@ -1905,12 +2043,15 @@
     return `intent://${urlWithoutScheme}#Intent;scheme=https;package=com.android.chrome;end;`;
   }
 
-  function openInChrome() { window.location.href = getChromeIntentUrl(); }
+  function openInChrome() {
+    window.location.href = getChromeIntentUrl();
+  }
 
   function evaluateInAppBanner() {
     const inAppBanner = document.getElementById('inapp-chrome-banner');
     const chromeBtn = document.getElementById('open-in-chrome-btn');
     if (!inAppBanner || !chromeBtn) return;
+
     if (isAndroidDevice() && isInAppBrowser()) {
       chromeBtn.setAttribute('href', getChromeIntentUrl());
       inAppBanner.classList.remove('hidden');
@@ -1921,16 +2062,28 @@
 
   function evaluateInstallBanner() {
     evaluateInAppBanner();
+
     const banner = document.getElementById('pwa-install-banner');
     const descEl = document.getElementById('install-banner-desc');
     const installBtn = document.getElementById('pwa-install-btn');
     if (!banner || !descEl || !installBtn) return;
-    if (isRunningStandalone() || state.appInstalledNow) { hideInstallBanner(); return; }
+
+    if (isRunningStandalone() || state.appInstalledNow) {
+      hideInstallBanner();
+      return;
+    }
+
     const activePrompt = deferredPrompt || window.__deferredInstallPrompt;
-    if (isAndroidDevice() && isInAppBrowser()) descEl.textContent = 'সহজে অ্যাপটি ইনস্টল করতে নিচের বাটনে ক্লিক করে Chrome-এ ওপেন করুন।';
-    else if (activePrompt) descEl.textContent = '১ ক্লিকেই সরাসরি আপনার ফোনে অ্যাপটি ইনস্টল করুন';
-    else if (isIosDevice()) descEl.textContent = "Share আইকনে ক্লিক করে 'Add to Home Screen' সিলেক্ট করুন";
-    else descEl.textContent = 'মোবাইলে সরাসরি ব্যবহার করতে অ্যাপটি ইনস্টল করুন';
+    if (isAndroidDevice() && isInAppBrowser()) {
+      descEl.textContent = 'সহজে অ্যাপটি ইনস্টল করতে নিচের বাটনে ক্লিক করে Chrome-এ ওপেন করুন।';
+    } else if (activePrompt) {
+      descEl.textContent = '১ ক্লিকেই সরাসরি আপনার ফোনে অ্যাপটি ইনস্টল করুন';
+    } else if (isIosDevice()) {
+      descEl.textContent = "Share আইকনে ক্লিক করে 'Add to Home Screen' সিলেক্ট করুন";
+    } else {
+      descEl.textContent = 'মোবাইলে সরাসরি ব্যবহার করতে অ্যাপটি ইনস্টল করুন';
+    }
+
     installBtn.classList.remove('hidden');
     banner.style.display = 'flex';
     banner.classList.remove('hidden');
@@ -1939,45 +2092,129 @@
 
   function hideInstallBanner() {
     const banner = document.getElementById('pwa-install-banner');
-    if (banner) { banner.classList.add('hidden'); banner.style.display = 'none'; }
+    if (banner) {
+      banner.classList.add('hidden');
+      banner.style.display = 'none';
+    }
     const inAppBanner = document.getElementById('inapp-chrome-banner');
-    if (inAppBanner) inAppBanner.classList.add('hidden');
+    if (inAppBanner) {
+      inAppBanner.classList.add('hidden');
+    }
     document.body.classList.remove('install-banner-visible');
   }
 
+  // Wait briefly for Chrome's beforeinstallprompt (it can arrive a little late)
+  function waitForInstallPrompt(timeoutMs) {
+    return new Promise((resolve) => {
+      const existing = deferredPrompt || window.__deferredInstallPrompt;
+      if (existing) return resolve(existing);
+      const started = Date.now();
+      const timer = setInterval(() => {
+        const p = deferredPrompt || window.__deferredInstallPrompt;
+        if (p || Date.now() - started >= timeoutMs) {
+          clearInterval(timer);
+          resolve(p || null);
+        }
+      }, 150);
+    });
+  }
+
   async function triggerNativeInstall() {
-    if (isAndroidDevice() && isInAppBrowser()) { openInChrome(); return; }
-    const promptEvent = deferredPrompt || window.__deferredInstallPrompt;
-    if (promptEvent) {
-      try {
-        promptEvent.prompt();
-        const choiceResult = await promptEvent.userChoice;
-        if (choiceResult && choiceResult.outcome === 'accepted') { state.appInstalledNow = true; hideInstallBanner(); }
-        deferredPrompt = null;
-        window.__deferredInstallPrompt = null;
-      } catch (_) {}
+    // If inside imo or another Android in-app WebView, open directly in Google Chrome
+    if (isAndroidDevice() && isInAppBrowser()) {
+      openInChrome();
       return;
     }
-    if (isIosDevice()) showToast("নিচের Share আইকনে ক্লিক করে 'Add to Home Screen' সিলেক্ট করুন");
-    else showToast('ইনস্টল প্রম্পট প্রস্তুত হচ্ছে, অনুগ্রহ করে কয়েক সেকেন্ড পর আবার চাপুন');
+
+    // Keep within the click's user-activation window (~5s)
+    const promptEvent = await waitForInstallPrompt(2500);
+    if (promptEvent) {
+      try {
+        await promptEvent.prompt();
+        const choiceResult = await promptEvent.userChoice;
+        if (choiceResult && choiceResult.outcome === 'accepted') {
+          state.appInstalledNow = true;
+          hideInstallBanner();
+        }
+      } catch (_) {
+      } finally {
+        // A prompt event can be used only once
+        deferredPrompt = null;
+        window.__deferredInstallPrompt = null;
+      }
+      return;
+    }
+
+    openInstallGuideModal();
+  }
+
+  function openInstallGuideModal() {
+    let steps;
+    if (isIosDevice()) {
+      steps = `
+        <li>নিচের <b>Share</b> আইকনে (⬆️) চাপুন</li>
+        <li><b>'Add to Home Screen'</b> সিলেক্ট করুন</li>
+        <li>উপরের ডান দিকে <b>Add</b> চাপুন</li>`;
+    } else if (/SamsungBrowser/i.test(navigator.userAgent)) {
+      steps = `
+        <li>নিচের <b>☰ মেনু</b>তে চাপুন</li>
+        <li><b>'Add page to' → 'Home screen'</b> সিলেক্ট করুন</li>
+        <li><b>Install / Add</b> চাপুন</li>`;
+    } else if (isAndroidDevice()) {
+      steps = `
+        <li>Chrome-এর উপরের ডান কোণে <b>⋮</b> (তিন ডট) মেনুতে চাপুন</li>
+        <li><b>'অ্যাপ ইনস্টল করুন'</b> বা <b>'Install app'</b> চাপুন</li>
+        <li>আবার <b>Install</b> চাপুন — অ্যাপটি হোম স্ক্রিনে চলে আসবে</li>`;
+    } else {
+      steps = `
+        <li>অ্যাড্রেস বারের ডান দিকে <b>ইনস্টল আইকনে</b> (🖥️⬇) চাপুন</li>
+        <li>অথবা <b>⋮ মেনু → 'Install পাটওয়ারী ফান্ড'</b> চাপুন</li>`;
+    }
+    openModal(`
+      <div class="modal-header">
+        <span class="modal-title">অ্যাপ ইনস্টল করুন</span>
+        <button type="button" class="modal-close-btn" id="modal-close-x">✕</button>
+      </div>
+      <div style="padding:4px 2px 8px;line-height:1.8;">
+        <p style="margin:0 0 8px;">আপনার ব্রাউজার এই মুহূর্তে সরাসরি ইনস্টল চালু করতে দিচ্ছে না। নিচের ধাপগুলো অনুসরণ করুন:</p>
+        <ol style="margin:0;padding-left:20px;">${steps}</ol>
+      </div>
+      <button type="button" class="btn btn-primary btn-full" id="install-guide-ok">ঠিক আছে</button>
+    `);
+    const x = document.getElementById('modal-close-x');
+    const ok = document.getElementById('install-guide-ok');
+    if (x) x.addEventListener('click', closeModal);
+    if (ok) ok.addEventListener('click', closeModal);
   }
 
   function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
     navigator.serviceWorker.register('./sw.js', { scope: './' }).then((reg) => {
-      if (reg.waiting) promptPwaUpdate(reg.waiting);
+      if (reg.waiting) {
+        promptPwaUpdate(reg.waiting);
+      }
       reg.addEventListener('updatefound', () => {
         const newWorker = reg.installing;
         if (!newWorker) return;
         newWorker.addEventListener('statechange', () => {
-          if (newWorker.state === 'installed' && navigator.serviceWorker.controller) promptPwaUpdate(newWorker);
+          if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+            promptPwaUpdate(newWorker);
+          }
         });
       });
-      setInterval(() => reg.update().catch(() => {}), 60 * 1000);
+
+      // Check for SW updates periodically
+      setInterval(() => {
+        reg.update().catch(() => {});
+      }, 60 * 1000);
     }).catch(() => {});
 
     let refreshing = false;
+    // Only reload when an OLD worker is replaced (an update), not on the very first install.
+    // Reloading on first visit was resetting Chrome's install-eligibility timer.
+    const hadController = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController && !state.swWaitingWorker) return;
       if (refreshing) return;
       refreshing = true;
       window.location.reload();
@@ -1992,6 +2229,7 @@
 
   // ==================== INITIALIZATION ====================
   function init() {
+    // Load cached data immediately
     const cached = loadJsonStorage(STORAGE.CACHE_DATA, null);
     if (cached) {
       state.members = Array.isArray(cached.members) ? cached.members : [];
@@ -2000,9 +2238,11 @@
       state.polls = Array.isArray(cached.polls) ? cached.polls : [];
     }
 
+    // Unlock audio on user gesture
     document.addEventListener('pointerdown', unlockAudio);
     document.addEventListener('keydown', unlockAudio);
 
+    // Login listeners
     document.getElementById('login-form').addEventListener('submit', (e) => {
       e.preventDefault();
       handleLoginSubmit(document.getElementById('pin-input').value);
@@ -2013,55 +2253,62 @@
       input.type = input.type === 'password' ? 'text' : 'password';
     });
 
+    // Header actions
     document.getElementById('sangsad-meet-btn').addEventListener('click', openMeetingModal);
-    document.getElementById('voice-close-lobby-btn').addEventListener('click', closeLobbyModal);
-    document.getElementById('voice-create-btn').addEventListener('click', startVoiceAsHost);
-    document.getElementById('voice-join-btn').addEventListener('click', joinVoiceMeeting);
-    document.getElementById('voice-mic-btn').addEventListener('click', toggleVoiceMic);
-    document.getElementById('voice-speaker-btn').addEventListener('click', toggleVoiceSpeaker);
-    document.getElementById('voice-hand-btn').addEventListener('click', toggleHandRaise);
-    document.getElementById('voice-leave-btn').addEventListener('click', () => leaveVoiceRoom(false));
-    document.getElementById('host-mute-all-btn').addEventListener('click', () => hostMuteAll(true));
-    document.getElementById('host-allow-all-btn').addEventListener('click', () => hostMuteAll(false));
-
+    document.getElementById('close-meeting-btn').addEventListener('click', closeMeetingModal);
     document.getElementById('refresh-btn').addEventListener('click', () => fetchData(false));
     document.getElementById('logout-btn').addEventListener('click', handleLogout);
 
+    // PWA Install Prompt Banner & In-App Chrome Redirect actions
     document.getElementById('pwa-install-btn').addEventListener('click', triggerNativeInstall);
-    document.getElementById('open-in-chrome-btn').addEventListener('click', (e) => e.currentTarget.setAttribute('href', getChromeIntentUrl()));
+    document.getElementById('open-in-chrome-btn').addEventListener('click', (e) => {
+      e.currentTarget.setAttribute('href', getChromeIntentUrl());
+    });
     try {
       const dmQuery = window.matchMedia('(display-mode: standalone)');
       if (dmQuery.addEventListener) dmQuery.addEventListener('change', evaluateInstallBanner);
     } catch (_) {}
 
+    // Top Summary cards -> Breakdown Modal
     document.getElementById('card-total-donation').addEventListener('click', () => openBreakdownModal(0));
     document.getElementById('card-total-expense').addEventListener('click', () => openBreakdownModal(1));
     document.getElementById('card-balance').addEventListener('click', () => openBreakdownModal(2));
 
+    // bKash Copy
     document.getElementById('copy-bkash-btn').addEventListener('click', copyBkashNumber);
 
+    // See More Members
     document.getElementById('see-more-members-btn').addEventListener('click', () => {
       state.showAllMembers = true;
       renderMembersList();
     });
 
+    // Admin trigger buttons
     document.getElementById('header-add-member-btn').addEventListener('click', () => openMemberModal(null));
     document.getElementById('fab-add-member').addEventListener('click', () => openMemberModal(null));
     document.getElementById('header-add-expense-btn').addEventListener('click', () => openExpenseModal(null));
     document.getElementById('fab-add-expense').addEventListener('click', () => openExpenseModal(null));
     document.getElementById('header-add-poll-btn').addEventListener('click', () => openPollModal(null));
 
+    // Close modal when tapping backdrop
     document.getElementById('modal-backdrop').addEventListener('click', (e) => {
       if (e.target.id === 'modal-backdrop') closeModal();
     });
 
+    // PWA reload button
     document.getElementById('pwa-reload-btn').addEventListener('click', () => {
-      if (state.swWaitingWorker) state.swWaitingWorker.postMessage({ type: 'SKIP_WAITING' });
-      else window.location.reload();
+      if (state.swWaitingWorker) {
+        state.swWaitingWorker.postMessage({ type: 'SKIP_WAITING' });
+      } else {
+        window.location.reload();
+      }
     });
 
+    // Visibility resume -> silent sync
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && state.isLoggedIn && !state.isSyncing) fetchData(true);
+      if (document.visibilityState === 'visible' && state.isLoggedIn && !state.isSyncing) {
+        fetchData(true);
+      }
     });
 
     registerServiceWorker();
@@ -2069,6 +2316,7 @@
     showActiveView();
 
     if (state.isLoggedIn) {
+      requestPersistentStorage();
       requestNotificationPermissionOnce();
       fetchData(false);
       startBackgroundPolling();
