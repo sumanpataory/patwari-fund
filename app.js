@@ -2090,6 +2090,65 @@
     }
   }
 
+  // ---------- মিটিং চলছে কি না যাচাই (চললে Create বাটন লুকানো থাকবে) ----------
+  let voiceProbeTimer = null;
+  let voiceProbing = false;
+
+  function voiceSetRoomLive(live) {
+    const createBtn = vEl('voice-create-btn');
+    if (createBtn) createBtn.classList.toggle('hidden', live === true);
+    if (!voice.joined) {
+      if (live === true) voiceSetStatus('🟢 একটি মিটিং চলছে — Join Meeting চাপুন');
+      else if (live === false) voiceSetStatus('অডিও ভয়েস রুম');
+    }
+  }
+
+  function voiceProbeRoom() {
+    if (voice.joined || voiceProbing || typeof window.Peer !== 'function') return;
+    voiceProbing = true;
+    let done = false;
+    let probe;
+    const finish = (live) => {
+      if (done) return;
+      done = true;
+      voiceProbing = false;
+      if (live !== null && !voice.joined) voiceSetRoomLive(live);
+      setTimeout(() => { try { if (probe && !probe.destroyed) probe.destroy(); } catch (_) {} }, 200);
+    };
+    try {
+      probe = new window.Peer({ config: VOICE_ICE, debug: 0 });
+    } catch (_) { voiceProbing = false; return; }
+    probe.on('open', () => {
+      const c = probe.connect(VOICE_ROOM_ID, { reliable: true, metadata: { probe: true } });
+      c.on('open', () => finish(true));
+    });
+    probe.on('error', (err) => {
+      if (err && err.type === 'peer-unavailable') finish(false);
+      else finish(null);
+    });
+    setTimeout(() => finish(null), 9000);
+  }
+
+  function voiceStartProbing() {
+    voiceStopProbing();
+    voiceProbeRoom();
+    voiceProbeTimer = setInterval(() => {
+      const backdrop = vEl('voice-room-backdrop');
+      if (voice.joined || !backdrop || backdrop.classList.contains('hidden')) {
+        voiceStopProbing();
+        return;
+      }
+      voiceProbeRoom();
+    }, 10000);
+  }
+
+  function voiceStopProbing() {
+    if (voiceProbeTimer) {
+      clearInterval(voiceProbeTimer);
+      voiceProbeTimer = null;
+    }
+  }
+
   function openVoiceRoom() {
     const backdrop = vEl('voice-room-backdrop');
     if (!backdrop) return;
@@ -2104,12 +2163,14 @@
       vEl('voice-active-view') && vEl('voice-active-view').classList.add('hidden');
     }
     backdrop.classList.remove('hidden');
+    if (!voice.joined) voiceStartProbing();
   }
 
   function closeVoiceRoomPanel() {
     // মিটিং চলাকালীন ✕ চাপলে শুধু প্যানেল লুকাবে, কল চলতে থাকবে
     const backdrop = vEl('voice-room-backdrop');
     if (backdrop) backdrop.classList.add('hidden');
+    voiceStopProbing();
     if (voice.joined) showToast('মিটিং চলছে — আবার "পাটওয়ারী সংসদ" বাটনে চাপলে ফিরে আসবেন');
   }
 
@@ -2149,6 +2210,7 @@
     const name = voiceReadName();
     if (!name) return;
     voiceLobbyError('');
+    voiceStopProbing();
     voiceSetLobbyBusy(true);
     voiceSetStatus(asHost ? 'মিটিং তৈরি হচ্ছে...' : 'মিটিংয়ে যুক্ত হচ্ছে...');
 
@@ -2199,6 +2261,7 @@
         setTimeout(() => {
           if (!opened && !voice.joined && voice.peer === peer) {
             voiceFail('এখন কোনো মিটিং চলছে না। নতুন মিটিং শুরু করতে "Create Meeting" চাপুন।');
+            voiceSetRoomLive(false);
           }
         }, 12000);
       }
@@ -2206,6 +2269,11 @@
 
     peer.on('connection', (conn) => {
       if (!voice.isHost) { conn.close(); return; }
+      if (conn.metadata && conn.metadata.probe) {
+        // শুধু "মিটিং চলছে কি না" যাচাই — সদস্য তালিকায় যোগ হবে না
+        conn.on('open', () => setTimeout(() => { try { conn.close(); } catch (_) {} }, 1500));
+        return;
+      }
       voiceHostHandleConn(conn);
     });
 
@@ -2223,9 +2291,11 @@
       const type = err && err.type;
       if (type === 'unavailable-id') {
         voiceFail('একটি মিটিং ইতিমধ্যে চলছে। "Join Meeting" চেপে যুক্ত হোন।');
+        voiceSetRoomLive(true);
       } else if (type === 'peer-unavailable') {
         if (!voice.joined) {
           voiceFail('এখন কোনো মিটিং চলছে না। নতুন মিটিং শুরু করতে "Create Meeting" চাপুন।');
+          voiceSetRoomLive(false);
         }
       } else if (type === 'network' || type === 'server-error' || type === 'socket-error') {
         if (!voice.joined) voiceFail('সার্ভারে সংযোগ করা যাচ্ছে না। ইন্টারনেট চেক করে আবার চেষ্টা করুন।');
@@ -2547,6 +2617,9 @@
       vEl('voice-lobby-view') && vEl('voice-lobby-view').classList.remove('hidden');
       vEl('voice-active-view') && vEl('voice-active-view').classList.add('hidden');
       voiceSetLobbyBusy(false);
+      voiceSetRoomLive(false);
+      const bd = vEl('voice-room-backdrop');
+      if (bd && !bd.classList.contains('hidden')) setTimeout(voiceStartProbing, 1500);
       if (!silent) showToast('আপনি মিটিং থেকে বের হয়েছেন');
     }, voice.isHost ? 300 : 0);
   }
