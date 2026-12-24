@@ -1871,3 +1871,9 @@ body.install-banner-visible .login-screen {
   .voice-room-backdrop { padding: 0; }
   .voice-room-card { max-height: 100vh; height: 100%; border-radius: 0; }
 }
+/* অডিও এলিমেন্ট লুকানো থাকবে কিন্তু display:none নয় (কিছু মোবাইলে display:none হলে শব্দ বাজে না) */
+.voice-audio-pool {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  opacity: 0; pointer-events: none; left: -9999px; top: 0;
+}
+.voice-alert-strip { cursor: pointer; }

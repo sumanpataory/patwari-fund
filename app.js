@@ -2027,7 +2027,7 @@
   const VOICE_NAME_KEY = 'patwari_voice_name';
   const VOICE_ICE = {
     iceServers: [
-      { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+      { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun2.l.google.com:19302', 'stun:global.stun.twilio.com:3478'] },
       // মোবাইল ডেটায় সংযোগের জন্য ফ্রি TURN (নিজের Metered/অন্য TURN থাকলে এখানে বসিয়ে দিন)
       { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
       { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
@@ -2050,8 +2050,43 @@
     calls: {},            // peerId -> MediaConnection
     roster: {},           // peerId -> { name, isHost, micOn, locked, hand }
     joined: false,
-    alertTimer: null
+    alertTimer: null,
+    linkState: {}         // peerId -> 'connecting' | 'ok' | 'failed'
   };
+
+  // মোবাইল ব্রাউজার অনেক সময় অটো-প্লে আটকে দেয় — যেকোনো ট্যাপে সব অডিও আবার চালু করার চেষ্টা
+  function voiceResumeAllAudio() {
+    let blocked = false;
+    document.querySelectorAll('#voice-audio-pool audio').forEach((a) => {
+      a.muted = !voice.speakerOn;
+      a.volume = 1;
+      if (a.paused) {
+        const p = a.play();
+        if (p && p.catch) p.catch(() => { blocked = true; voiceShowTapToHear(); });
+      }
+    });
+    if (!blocked) {
+      const strip = vEl('voice-alert-strip');
+      if (strip && strip.dataset.tapToHear === '1') {
+        strip.dataset.tapToHear = '';
+        strip.classList.add('hidden');
+      }
+    }
+  }
+
+  function voiceShowTapToHear() {
+    const strip = vEl('voice-alert-strip');
+    if (!strip) return;
+    clearTimeout(voice.alertTimer);
+    strip.dataset.tapToHear = '1';
+    strip.textContent = '🔊 অন্যদের কথা শুনতে এখানে একবার চাপুন';
+    strip.classList.remove('hidden');
+  }
+
+  function voiceSetLink(id, st) {
+    voice.linkState[id] = st;
+    voiceRenderRoster();
+  }
 
   function vEl(id) { return document.getElementById(id); }
 
@@ -2463,10 +2498,26 @@
   function voiceWireCall(call) {
     const id = call.peer;
     if (voice.calls[id] && voice.calls[id] !== call) {
-      try { voice.calls[id].close(); } catch (_) {}
+      const old = voice.calls[id];
+      voice.calls[id] = call;
+      try { old.close(); } catch (_) {}
     }
     voice.calls[id] = call;
+    if (voice.linkState[id] !== 'ok') voiceSetLink(id, 'connecting');
+    try {
+      const pc = call.peerConnection;
+      if (pc) {
+        pc.addEventListener('iceconnectionstatechange', () => {
+          if (voice.calls[id] !== call) return;
+          const s = pc.iceConnectionState;
+          if (s === 'failed') voiceSetLink(id, 'failed');
+          else if ((s === 'connected' || s === 'completed') && voice.linkState[id] === 'failed') voiceSetLink(id, 'ok');
+        });
+      }
+    } catch (_) {}
     call.on('stream', (remote) => {
+      if (voice.calls[id] !== call) return;
+      voiceSetLink(id, 'ok');
       const pool = vEl('voice-audio-pool');
       if (!pool) return;
       let audio = document.getElementById('voice-audio-' + id);
@@ -2477,18 +2528,21 @@
         audio.setAttribute('playsinline', 'true');
         pool.appendChild(audio);
       }
-      audio.srcObject = remote;
+      if (audio.srcObject !== remote) audio.srcObject = remote;
       audio.muted = !voice.speakerOn;
+      audio.volume = 1;
       const p = audio.play();
-      if (p && p.catch) p.catch(() => {});
+      if (p && p.catch) p.catch(() => voiceShowTapToHear());
     });
-    call.on('close', () => voiceDropCall(id));
-    call.on('error', () => voiceDropCall(id));
+    // পুরোনো (বদলে যাওয়া) কল বন্ধ হলে নতুন কলের অডিও যেন মুছে না যায়
+    call.on('close', () => { if (voice.calls[id] === call) voiceDropCall(id); });
+    call.on('error', () => { if (voice.calls[id] === call) voiceDropCall(id); });
   }
 
   function voiceDropCall(id) {
     const call = voice.calls[id];
     delete voice.calls[id];
+    delete voice.linkState[id];
     if (call) { try { call.close(); } catch (_) {} }
     const audio = document.getElementById('voice-audio-' + id);
     if (audio) { audio.srcObject = null; audio.remove(); }
@@ -2509,7 +2563,7 @@
 
   function voiceToggleSpeaker() {
     voice.speakerOn = !voice.speakerOn;
-    document.querySelectorAll('#voice-audio-pool audio').forEach((a) => { a.muted = !voice.speakerOn; });
+    voiceResumeAllAudio();
     voiceUpdateControls();
   }
 
@@ -2560,6 +2614,8 @@
     list.innerHTML = entries.map(([id, p]) => {
       const speaking = p.micOn && !p.locked;
       const me = id === voice.myId ? ' (আপনি)' : '';
+      const ls = voice.linkState[id];
+      const link = id === voice.myId ? '' : (ls === 'ok' ? ' · 🔗 অডিও সংযুক্ত' : (ls === 'failed' ? ' · ❌ সংযোগ ব্যর্থ' : ' · ⏳ সংযোগ হচ্ছে'));
       const hostCtrl = voice.isHost && !p.isHost
         ? `<button type="button" class="voice-p-toggle ${p.locked ? 'is-locked' : ''}" data-peer="${voiceEscape(id)}">${p.locked ? '🎙️ আনমিউট' : '🔇 মিউট'}</button>`
         : '';
@@ -2568,7 +2624,7 @@
           <div class="voice-p-avatar">${voiceEscape((p.name || '?').trim().charAt(0))}</div>
           <div class="voice-p-info">
             <div class="voice-p-name">${voiceEscape(p.name)}${me} ${p.isHost ? '<span class="voice-host-tag">👑 হোস্ট</span>' : ''}</div>
-            <div class="voice-p-state">${p.hand ? '✋ অনুমতি চাইছেন · ' : ''}${p.locked ? '🔒 হোস্ট মিউট' : (speaking ? '🎙️ মাইক চালু' : '🔇 মাইক বন্ধ')}</div>
+            <div class="voice-p-state">${p.hand ? '✋ অনুমতি চাইছেন · ' : ''}${p.locked ? '🔒 হোস্ট মিউট' : (speaking ? '🎙️ মাইক চালু' : '🔇 মাইক বন্ধ')}${link}</div>
           </div>
           ${hostCtrl}
         </div>`;
@@ -2595,6 +2651,7 @@
     voice.conns = {};
     voice.calls = {};
     voice.roster = {};
+    voice.linkState = {};
     voice.localStream = null;
     voice.joined = false;
     voice.isHost = false;
@@ -2634,6 +2691,12 @@
     bindEvent('voice-leave-btn', 'click', () => voiceLeave(false));
     bindEvent('host-mute-all-btn', 'click', voiceHostMuteAll);
     bindEvent('host-allow-all-btn', 'click', voiceHostAllowAll);
+    bindEvent('voice-room-backdrop', 'pointerdown', () => { if (voice.joined) voiceResumeAllAudio(); });
+    bindEvent('voice-alert-strip', 'click', voiceResumeAllAudio);
+    // ফোন লক/অ্যাপ বদলের পর ফিরে এলে অডিও আবার চালু
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && voice.joined) voiceResumeAllAudio();
+    });
     window.addEventListener('pagehide', () => { if (voice.joined) voiceLeave(true); });
   }
 
