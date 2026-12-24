@@ -2487,6 +2487,30 @@
     return (voice.photos && voice.photos[id]) || '';
   }
 
+  // ---------- লবিতে Allow বাটন ----------
+  async function voiceRefreshPermBox() {
+    const box = vEl('voice-perm-box');
+    if (!box) return;
+    const st = await voicePermState('microphone');
+    // অনুমতি আগেই থাকলে বাটন দেখানোর দরকার নেই
+    box.classList.toggle('hidden', st === 'granted' || voice.joined);
+  }
+  async function voiceAskPermission() {
+    const btn = vEl('voice-perm-btn');
+    if (btn) btn.disabled = true;
+    voiceLobbyError('');
+    try {
+      const s = await voiceGetMic();
+      s.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+      const box = vEl('voice-perm-box');
+      if (box) box.classList.add('hidden');
+      showToast('✅ অনুমতি পাওয়া গেছে — এখন Join চাপুন');
+    } catch (err) {
+      voiceLobbyError(await voiceMicErrorText(err));
+    }
+    if (btn) btn.disabled = false;
+  }
+
   function openVoiceRoom() {
     const backdrop = vEl('voice-room-backdrop');
     if (!backdrop) return;
@@ -2495,6 +2519,7 @@
       nameInput.value = localStorage.getItem(VOICE_NAME_KEY) || '';
     }
     voiceRenderLobbyPhoto();
+    voiceRefreshPermBox();
     if (!voice.joined) {
       voiceLobbyError('');
       voiceSetStatus('অডিও ভয়েস রুম');
@@ -3754,6 +3779,7 @@
     bindEvent('voice-lobby-photo', 'click', () => { const i = vEl('voice-lobby-photo-input'); if (i) i.click(); });
     bindEvent('voice-lobby-photo-input', 'change', voiceOnPhotoPicked);
     bindEvent('voice-lobby-photo-remove', 'click', voiceRemoveMyPhoto);
+    bindEvent('voice-perm-btn', 'click', voiceAskPermission);
     bindEvent('voice-mic-btn', 'click', voiceToggleMic);
     bindEvent('voice-speaker-btn', 'click', voiceToggleSpeaker);
     bindEvent('voice-hand-btn', 'click', voiceToggleHand);
