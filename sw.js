@@ -1,4 +1,4 @@
-const CACHE_NAME = 'patwari-fund-pwa-v1.30.0';
+const CACHE_NAME = 'patwari-fund-pwa-v1.32.0';
 const SHELL_ASSETS = [
   './',
   './index.html',

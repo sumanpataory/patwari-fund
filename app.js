@@ -4219,6 +4219,11 @@
     cover.addEventListener('pointercancel', () => { down = false; });
   }
 
+  // মোবাইলের মিডল (হোম) বাটন: অ্যাপে ফিরে এলে মিটিং ছোট অবস্থায় হোম পেজে থাকবে
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && document.getElementById('jaas-stage') && !jaas.mini) jaasMinimize(false);
+  });
+
   // মোবাইলের ব্যাক বাটন: মিটিং থেকে বের না হয়ে ছোট হয়ে যাবে
   window.addEventListener('popstate', () => {
     if (jaas.ignorePop) { jaas.ignorePop = false; return; }
@@ -4328,7 +4333,9 @@
           disableInviteFunctions: true,
           hideConferenceSubject: false,
           subject: 'পাটওয়ারী সংসদ',
-          enableNoisyMicDetection: true
+          enableNoisyMicDetection: true,
+          disableTileView: false,
+          tileView: { numberOfVisibleTiles: 25 }
         },
         interfaceConfigOverwrite: {
           MOBILE_APP_PROMO: false,
@@ -4340,6 +4347,8 @@
       api.addListener('tileViewChanged', (e) => { if (!jaas.mini) jaas.tileOn = !!(e && e.enabled); });
       api.addListener('videoConferenceJoined', (e) => {
         jaas.myId = (e && e.id) || null;
+        // হোয়াটসঅ্যাপের মতো সবাইকে গ্রিডে দেখাবে
+        if (!jaas.mini) { try { api.executeCommand('setTileView', true); jaas.tileOn = true; } catch (_) {} }
         jaas.switching = false;
         jaas.joined = true;
         jaasRenderHostBtn();
