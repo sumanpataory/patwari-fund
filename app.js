@@ -4286,7 +4286,7 @@
     const b = document.getElementById('jaas-host-btn');
     if (!b) return;
     if (jaas.isHost) {
-      b.textContent = '👑 আপনি হোস্ট';
+      b.textContent = '👑 হোস্ট ছাড়ুন';
       b.classList.add('is-host');
     } else {
       b.textContent = '👑 হোস্ট হন';
@@ -4294,8 +4294,26 @@
     }
   }
 
+  // হোস্ট ছেড়ে দেওয়া — তারপর অন্য যে কেউ "হোস্ট হন" চাপতে পারবেন
+  async function jaasReleaseHost() {
+    if (!window.confirm('আপনি কি হোস্ট ছেড়ে দিতে চান? তারপর অন্য কেউ হোস্ট হতে পারবেন।')) return;
+    showToast('হোস্ট ছাড়া হচ্ছে... কয়েক সেকেন্ড অপেক্ষা করুন');
+    jaas.isHost = false;
+    try { await jaasPost({ action: 'meetPing', clientId: jaasClientId(), name: jaas.name, host: false }, 10000); } catch (_) {}
+    let tok = null;
+    try {
+      tok = await jaasPost({ action: 'jaasToken', name: jaas.name, moderator: false, clientId: jaasClientId() }, 20000);
+    } catch (_) { tok = null; }
+    if (!tok || !tok.jwt) { jaas.isHost = true; jaasRenderHostBtn(); showToast('এখন হোস্ট ছাড়া গেল না, আবার চেষ্টা করুন'); return; }
+    tok.moderator = false;
+    jaasApplyToken(tok);
+    jaas.hostName = '';
+    jaasOpen(tok, jaas.name);
+    showToast('আপনি হোস্ট ছেড়ে দিয়েছেন');
+  }
+
   async function jaasClaimHost() {
-    if (jaas.isHost) { showToast('আপনিই এখন হোস্ট। কারো টাইলের ⋯ চাপলে মিউট করতে পারবেন'); return; }
+    if (jaas.isHost) { jaasReleaseHost(); return; }
     let tok = null;
     try {
       tok = await jaasPost({ action: 'jaasToken', name: jaas.name, moderator: isAdmin(), clientId: jaasClientId(), claim: true }, 20000);
