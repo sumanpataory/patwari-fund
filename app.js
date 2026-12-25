@@ -4219,11 +4219,6 @@
     cover.addEventListener('pointercancel', () => { down = false; });
   }
 
-  // মোবাইলের মিডল (হোম) বাটন: অ্যাপে ফিরে এলে মিটিং ছোট অবস্থায় হোম পেজে থাকবে
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden' && document.getElementById('jaas-stage') && !jaas.mini) jaasMinimize(false);
-  });
-
   // মোবাইলের ব্যাক বাটন: মিটিং থেকে বের না হয়ে ছোট হয়ে যাবে
   window.addEventListener('popstate', () => {
     if (jaas.ignorePop) { jaas.ignorePop = false; return; }
