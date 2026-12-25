@@ -2356,7 +2356,7 @@
   function voiceSetRoomLive(live) {
     const createBtn = vEl('voice-create-btn');
     if (createBtn) createBtn.classList.add('hidden');
-    const isLive = voice.joined ? true : live;
+    const isLive = (voice.joined || (typeof jaas !== 'undefined' && jaas.joined)) ? true : live;
     // হেডারের "পাটওয়ারী সংসদ" বাটন মিটিং চলাকালীন লাফাবে/জ্বলবে
     const headBtn = vEl('sangsad-meet-btn');
     if (headBtn && isLive !== null && isLive !== undefined) {
@@ -2387,6 +2387,12 @@
   }
 
   function voiceProbeRoom() {
+    if (jaas.joined) { voiceSetRoomLive(true); return; }
+    if (jaas.mode !== false) {
+      // JaaS চালু কি না আগে দেখা হবে; না থাকলে আগের পদ্ধতিতে যাচাই
+      jaasCheckStatus().then(() => { if (jaas.mode === false) voiceProbeRoom(); });
+      return;
+    }
     if (voice.joined || voiceProbing || typeof window.Peer !== 'function') return;
     voiceProbing = true;
     let done = false;
@@ -3984,11 +3990,253 @@
     }, voice.isHost ? 300 : 0);
   }
 
+  // ==================== পাটওয়ারী সংসদ — JaaS (8x8 Jitsi) মোড ====================
+  // Apps Script-এর Script Properties-এ JAAS_APP_ID / JAAS_KID / JAAS_PRIVATE_KEY থাকলে
+  // Join চাপলেই অ্যাপের ভেতরেই Jitsi মিটিং খুলবে (নতুন ট্যাব লাগবে না)।
+  // না থাকলে আগের মতো নিজস্ব ভয়েস রুম (v18) চলবে।
+  const JAAS_MODE_KEY = 'patwari_jaas_mode';
+  const JAAS_CLIENT_KEY = 'patwari_jaas_client';
+  const JAAS_ROOM = 'PatwariSangsad';
+  const jaas = {
+    mode: (() => { try { const v = localStorage.getItem(JAAS_MODE_KEY); return v === '1' ? true : (v === '0' ? false : null); } catch (_) { return null; } })(),
+    joined: false,
+    api: null,
+    pingTimer: null,
+    checking: false,
+    name: ''
+  };
+
+  function jaasSetMode(on) {
+    jaas.mode = !!on;
+    try { localStorage.setItem(JAAS_MODE_KEY, on ? '1' : '0'); } catch (_) {}
+  }
+
+  function jaasClientId() {
+    try {
+      let id = localStorage.getItem(JAAS_CLIENT_KEY);
+      if (!id) {
+        id = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+        localStorage.setItem(JAAS_CLIENT_KEY, id);
+      }
+      return id;
+    } catch (_) { return 'c' + Date.now().toString(36); }
+  }
+
+  async function jaasPost(body, timeoutMs) {
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const t = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs || 15000) : null;
+    try {
+      const res = await fetch(API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(body),
+        redirect: 'follow',
+        signal: ctrl ? ctrl.signal : undefined
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return await res.json();
+    } finally { if (t) clearTimeout(t); }
+  }
+
+  // মিটিং চলছে কি না (Apps Script থেকে) — হেডারের LIVE চিহ্নের জন্য
+  async function jaasCheckStatus() {
+    if (jaas.checking) return;
+    jaas.checking = true;
+    try {
+      const res = await fetch(`${API_URL}?meet=1&t=${Date.now()}`, { method: 'GET', cache: 'no-store' });
+      const json = await res.json();
+      if (json && typeof json.configured === 'boolean') {
+        jaasSetMode(json.configured);
+        if (json.configured && !jaas.joined && !voice.joined) {
+          voiceSetRoomLive(Number(json.count || 0) > 0);
+          if (Number(json.count || 0) > 0) {
+            voiceSetStatus(`🟢 মিটিং চলছে (${toBnDigits(json.count)} জন) — Join Meeting চাপুন`);
+          }
+        }
+      }
+    } catch (_) {
+      // নেট না থাকলে চুপচাপ থাকবে
+    } finally {
+      jaas.checking = false;
+    }
+  }
+
+  function toBnDigits(n) {
+    return String(n).replace(/[0-9]/g, (d) => '০১২৩৪৫৬৭৮৯'[d]);
+  }
+
+  function jaasLoadScript(appId) {
+    return new Promise((resolve, reject) => {
+      if (typeof window.JitsiMeetExternalAPI === 'function') { resolve(); return; }
+      const sc = document.createElement('script');
+      sc.src = `https://8x8.vc/${appId}/external_api.js`;
+      sc.async = true;
+      sc.onload = () => resolve();
+      sc.onerror = () => reject(new Error('script'));
+      document.head.appendChild(sc);
+      setTimeout(() => reject(new Error('timeout')), 20000);
+    });
+  }
+
+  function jaasBuildStage() {
+    let stage = document.getElementById('jaas-stage');
+    if (stage) stage.remove();
+    stage = document.createElement('div');
+    stage.id = 'jaas-stage';
+    stage.className = 'jaas-stage';
+    stage.innerHTML = `
+      <div class="jaas-topbar">
+        <span class="jaas-title">🎙️ পাটওয়ারী সংসদ <span id="jaas-live-dot" class="jaas-live-dot">LIVE</span></span>
+        <button id="jaas-leave-btn" type="button" class="jaas-leave-btn">✕ বের হন</button>
+      </div>
+      <div id="jaas-frame" class="jaas-frame"><div class="jaas-loading">মিটিং খুলছে...</div></div>`;
+    document.body.appendChild(stage);
+    document.body.classList.add('jaas-open');
+    const lb = document.getElementById('jaas-leave-btn');
+    if (lb) lb.addEventListener('click', () => {
+      try { if (jaas.api) jaas.api.executeCommand('hangup'); } catch (_) {}
+      setTimeout(() => jaasEnd(false), 1200);
+    });
+    return document.getElementById('jaas-frame');
+  }
+
+  function jaasStartPing() {
+    jaasStopPing();
+    const ping = () => { jaasPost({ action: 'meetPing', clientId: jaasClientId(), name: jaas.name }, 10000).catch(() => {}); };
+    ping();
+    jaas.pingTimer = setInterval(ping, 45000);
+  }
+
+  function jaasStopPing() {
+    if (jaas.pingTimer) { clearInterval(jaas.pingTimer); jaas.pingTimer = null; }
+  }
+
+  function jaasEnd(silent) {
+    const wasIn = jaas.joined || !!jaas.api;
+    jaasStopPing();
+    if (jaas.joined) jaasPost({ action: 'meetLeave', clientId: jaasClientId() }, 8000).catch(() => {});
+    jaas.joined = false;
+    try { if (jaas.api) jaas.api.dispose(); } catch (_) {}
+    jaas.api = null;
+    const stage = document.getElementById('jaas-stage');
+    if (stage) stage.remove();
+    document.body.classList.remove('jaas-open');
+    voiceSetLobbyBusy(false);
+    voiceSetStatus('অডিও ভয়েস রুম');
+    voiceSetRoomLive(false);
+    setTimeout(jaasCheckStatus, 2500);
+    if (wasIn && !silent) showToast('আপনি মিটিং থেকে বের হয়েছেন');
+  }
+
+  // Join বাটন: JaaS চালু থাকলে Jitsi, না থাকলে আগের ভয়েস রুম
+  async function voiceSmartJoin() {
+    if (voice.joined) return;
+    if (jaas.mode === false) { voiceStart(false); return; }
+    const name = voiceReadName();
+    if (!name) return;
+    voiceLobbyError('');
+    voiceStopProbing();
+    voiceSetLobbyBusy(true);
+    voiceSetStatus('মিটিংয়ে যুক্ত হচ্ছে...');
+    jaas.name = name;
+
+    let tok;
+    try {
+      tok = await jaasPost({ action: 'jaasToken', name, moderator: isAdmin(), clientId: jaasClientId() }, 20000);
+    } catch (_) {
+      tok = null;
+    }
+    if (!tok || tok.configured === undefined) {
+      // পুরনো Apps Script (JaaS ছাড়া) বা নেট সমস্যা
+      if (jaas.mode === true) {
+        voiceSetLobbyBusy(false);
+        voiceSetStatus('অডিও ভয়েস রুম');
+        voiceLobbyError('সার্ভারে সংযোগ হয়নি। ইন্টারনেট চেক করে আবার Join চাপুন।');
+        return;
+      }
+      voiceSetLobbyBusy(false);
+      voiceStart(false);
+      return;
+    }
+    if (tok.configured === false) {
+      jaasSetMode(false);
+      voiceSetLobbyBusy(false);
+      voiceStart(false);
+      return;
+    }
+    if (tok.status === 'error' || !tok.jwt || !tok.appId) {
+      voiceSetLobbyBusy(false);
+      voiceSetStatus('অডিও ভয়েস রুম');
+      voiceLobbyError((tok && tok.message) || 'মিটিং টোকেন তৈরি হয়নি।');
+      return;
+    }
+    jaasSetMode(true);
+
+    try {
+      await jaasLoadScript(tok.appId);
+    } catch (_) {
+      voiceSetLobbyBusy(false);
+      voiceSetStatus('অডিও ভয়েস রুম');
+      voiceLobbyError('মিটিং সার্ভিস লোড হয়নি। ইন্টারনেট চেক করে আবার চেষ্টা করুন।');
+      return;
+    }
+
+    const parent = jaasBuildStage();
+    const bd = vEl('voice-room-backdrop');
+    if (bd) bd.classList.add('hidden');
+    if (parent) parent.innerHTML = '';
+
+    try {
+      const api = new window.JitsiMeetExternalAPI('8x8.vc', {
+        roomName: `${tok.appId}/${JAAS_ROOM}`,
+        jwt: tok.jwt,
+        parentNode: parent,
+        width: '100%',
+        height: '100%',
+        lang: 'en',
+        userInfo: { displayName: name },
+        configOverwrite: {
+          prejoinConfig: { enabled: false },
+          prejoinPageEnabled: false,
+          startWithAudioMuted: false,
+          startWithVideoMuted: true,
+          disableDeepLinking: true,
+          enableWelcomePage: false,
+          enableClosePage: false,
+          requireDisplayName: false,
+          disableInviteFunctions: true,
+          hideConferenceSubject: false,
+          subject: 'পাটওয়ারী সংসদ',
+          enableNoisyMicDetection: true
+        },
+        interfaceConfigOverwrite: {
+          MOBILE_APP_PROMO: false,
+          SHOW_JITSI_WATERMARK: false,
+          SHOW_WATERMARK_FOR_GUESTS: false
+        }
+      });
+      jaas.api = api;
+      api.addListener('videoConferenceJoined', () => {
+        jaas.joined = true;
+        voiceSetRoomLive(true);
+        jaasStartPing();
+        const photo = voiceMyPhoto();
+        if (photo) { try { api.executeCommand('avatarUrl', photo); } catch (_) {} }
+      });
+      api.addListener('readyToClose', () => jaasEnd(false));
+      api.addListener('videoConferenceLeft', () => setTimeout(() => { if (jaas.api) jaasEnd(false); }, 600));
+    } catch (err) {
+      jaasEnd(true);
+      voiceLobbyError('মিটিং খোলা যায়নি। আবার চেষ্টা করুন।');
+      openVoiceRoom();
+    }
+  }
+
   function initVoiceRoom() {
     bindEvent('voice-close-lobby-btn', 'click', closeVoiceRoomPanel);
     bindEvent('voice-people-btn', 'click', () => voiceTogglePeople());
     bindEvent('voice-people-close', 'click', () => voiceTogglePeople(false));
-    bindEvent('voice-join-btn', 'click', () => voiceStart(false));
+    bindEvent('voice-join-btn', 'click', () => voiceSmartJoin());
     bindEvent('voice-lobby-photo', 'click', () => { const i = vEl('voice-lobby-photo-input'); if (i) i.click(); });
     bindEvent('voice-lobby-photo-input', 'change', voiceOnPhotoPicked);
     bindEvent('voice-lobby-photo-remove', 'click', voiceRemoveMyPhoto);

@@ -2198,3 +2198,33 @@ body.install-banner-visible .login-screen {
 }
 .voice-perm-text { font-size: 13px; color: var(--text-secondary); margin-bottom: 8px; }
 .voice-perm-btn { width: 100%; padding: 12px; font-size: 15px; }
+
+/* ===== পাটওয়ারী সংসদ — JaaS (Jitsi) মিটিং স্ক্রিন ===== */
+body.jaas-open { overflow: hidden; }
+.jaas-stage {
+  position: fixed; inset: 0; z-index: 99999;
+  display: flex; flex-direction: column;
+  background: #0f1115;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.jaas-topbar {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; padding: 8px 12px; background: #161a21; color: #fff;
+  border-bottom: 1px solid rgba(255,255,255,0.08);
+}
+.jaas-title { font-weight: 700; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+.jaas-live-dot {
+  font-size: 10px; font-weight: 800; letter-spacing: .5px; color: #fff;
+  background: #e53935; border-radius: 6px; padding: 2px 6px;
+}
+.jaas-leave-btn {
+  border: 0; border-radius: 18px; padding: 7px 14px; font-size: 13px; font-weight: 700;
+  background: #e53935; color: #fff; cursor: pointer;
+}
+.jaas-frame { flex: 1 1 auto; position: relative; min-height: 0; }
+.jaas-frame iframe { width: 100%; height: 100%; border: 0; display: block; }
+.jaas-loading {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  color: #cfd6e4; font-size: 15px;
+}
