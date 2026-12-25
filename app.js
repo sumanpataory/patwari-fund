@@ -4003,7 +4003,10 @@
     api: null,
     pingTimer: null,
     checking: false,
-    name: ''
+    name: '',
+    isHost: false,
+    hostName: '',
+    switching: false
   };
 
   function jaasSetMode(on) {
@@ -4087,11 +4090,17 @@
     stage.innerHTML = `
       <div class="jaas-topbar">
         <span class="jaas-title">🎙️ পাটওয়ারী সংসদ <span id="jaas-live-dot" class="jaas-live-dot">LIVE</span></span>
-        <button id="jaas-leave-btn" type="button" class="jaas-leave-btn">✕ বের হন</button>
+        <span class="jaas-actions">
+          <button id="jaas-host-btn" type="button" class="jaas-host-btn">👑 হোস্ট হন</button>
+          <button id="jaas-leave-btn" type="button" class="jaas-leave-btn">✕ বের হন</button>
+        </span>
       </div>
       <div id="jaas-frame" class="jaas-frame"><div class="jaas-loading">মিটিং খুলছে...</div></div>`;
     document.body.appendChild(stage);
     document.body.classList.add('jaas-open');
+    const hb = document.getElementById('jaas-host-btn');
+    if (hb) hb.addEventListener('click', jaasClaimHost);
+    jaasRenderHostBtn();
     const lb = document.getElementById('jaas-leave-btn');
     if (lb) lb.addEventListener('click', () => {
       try { if (jaas.api) jaas.api.executeCommand('hangup'); } catch (_) {}
@@ -4102,7 +4111,13 @@
 
   function jaasStartPing() {
     jaasStopPing();
-    const ping = () => { jaasPost({ action: 'meetPing', clientId: jaasClientId(), name: jaas.name }, 10000).catch(() => {}); };
+    const ping = () => {
+      jaasPost({ action: 'meetPing', clientId: jaasClientId(), name: jaas.name, host: !!jaas.isHost }, 10000)
+        .then((st) => {
+          if (st && st.status === 'success' && !jaas.isHost) { jaas.hostName = st.hostName || ''; jaasRenderHostBtn(); }
+        })
+        .catch(() => {});
+    };
     ping();
     jaas.pingTimer = setInterval(ping, 45000);
   }
@@ -4112,6 +4127,10 @@
   }
 
   function jaasEnd(silent) {
+    if (jaas.switching && jaas.api) return;
+    jaas.switching = false;
+    jaas.isHost = false;
+    jaas.hostName = '';
     const wasIn = jaas.joined || !!jaas.api;
     jaasStopPing();
     if (jaas.joined) jaasPost({ action: 'meetLeave', clientId: jaasClientId() }, 8000).catch(() => {});
@@ -4128,9 +4147,25 @@
     if (wasIn && !silent) showToast('আপনি মিটিং থেকে বের হয়েছেন');
   }
 
+  // অ্যাপ বন্ধ/রিফ্রেশ/ব্যাকগ্রাউন্ড থেকে মুছে দিলে মিটিং থেকে ঠিকভাবে বের হবে — ডুপ্লিকেট নাম থাকবে না
+  function jaasHangupNow() {
+    if (!jaas.api) return;
+    try { jaas.api.executeCommand('hangup'); } catch (_) {}
+    try {
+      const body = JSON.stringify({ action: 'meetLeave', clientId: jaasClientId() });
+      if (navigator.sendBeacon) navigator.sendBeacon(API_URL, new Blob([body], { type: 'text/plain;charset=utf-8' }));
+    } catch (_) {}
+    try { jaas.api.dispose(); } catch (_) {}
+    jaas.api = null;
+    jaas.joined = false;
+  }
+  window.addEventListener('pagehide', jaasHangupNow);
+  window.addEventListener('beforeunload', jaasHangupNow);
+
   // Join বাটন: JaaS চালু থাকলে Jitsi, না থাকলে আগের ভয়েস রুম
   async function voiceSmartJoin() {
     if (voice.joined) return;
+    if (jaas.api) { try { jaas.api.dispose(); } catch (_) {} jaas.api = null; }
     if (jaas.mode === false) { voiceStart(false); return; }
     const name = voiceReadName();
     if (!name) return;
@@ -4181,6 +4216,12 @@
       return;
     }
 
+    jaasApplyToken(tok);
+    jaasOpen(tok, name);
+  }
+
+  function jaasOpen(tok, name) {
+    if (jaas.api) { jaas.switching = true; try { jaas.api.dispose(); } catch (_) {} jaas.api = null; }
     const parent = jaasBuildStage();
     const bd = vEl('voice-room-backdrop');
     if (bd) bd.classList.add('hidden');
@@ -4217,19 +4258,61 @@
       });
       jaas.api = api;
       api.addListener('videoConferenceJoined', () => {
+        jaas.switching = false;
         jaas.joined = true;
+        jaasRenderHostBtn();
         voiceSetRoomLive(true);
         jaasStartPing();
         const photo = voiceMyPhoto();
         if (photo) { try { api.executeCommand('avatarUrl', photo); } catch (_) {} }
       });
-      api.addListener('readyToClose', () => jaasEnd(false));
-      api.addListener('videoConferenceLeft', () => setTimeout(() => { if (jaas.api) jaasEnd(false); }, 600));
+      api.addListener('readyToClose', () => { if (!jaas.switching) jaasEnd(false); });
+      api.addListener('videoConferenceLeft', () => setTimeout(() => { if (jaas.api === api && !jaas.switching) jaasEnd(false); }, 600));
     } catch (err) {
       jaasEnd(true);
       voiceLobbyError('মিটিং খোলা যায়নি। আবার চেষ্টা করুন।');
       openVoiceRoom();
     }
+    }
+
+  // ---------- হোস্ট (মডারেটর): admin অথবা যখন কেউ হোস্ট নেই তখন যে কেউ ----------
+  function jaasApplyToken(tok) {
+    jaas.isHost = !!(tok && tok.moderator);
+    jaas.hostName = (tok && tok.hostName) || '';
+    jaasRenderHostBtn();
+  }
+
+  function jaasRenderHostBtn() {
+    const b = document.getElementById('jaas-host-btn');
+    if (!b) return;
+    if (jaas.isHost) {
+      b.textContent = '👑 আপনি হোস্ট';
+      b.classList.add('is-host');
+    } else if (jaas.hostName) {
+      b.textContent = '👑 হোস্ট: ' + jaas.hostName;
+      b.classList.remove('is-host');
+    } else {
+      b.textContent = '👑 হোস্ট হন';
+      b.classList.remove('is-host');
+    }
+  }
+
+  async function jaasClaimHost() {
+    if (jaas.isHost) { showToast('আপনিই এখন হোস্ট। কারো টাইলের ⋯ চাপলে মিউট করতে পারবেন'); return; }
+    let tok = null;
+    try {
+      tok = await jaasPost({ action: 'jaasToken', name: jaas.name, moderator: isAdmin(), clientId: jaasClientId(), claim: true }, 20000);
+    } catch (_) { tok = null; }
+    if (!tok || !tok.jwt) { showToast('এখন হোস্ট হওয়া গেল না, আবার চেষ্টা করুন'); return; }
+    if (!tok.moderator) {
+      jaas.hostName = tok.hostName || jaas.hostName;
+      jaasRenderHostBtn();
+      showToast(`এখন ${tok.hostName || 'অন্য একজন'} হোস্ট আছেন। তিনি বের হলে আপনি হোস্ট হতে পারবেন`);
+      return;
+    }
+    showToast('আপনি হোস্ট হচ্ছেন... কয়েক সেকেন্ড অপেক্ষা করুন');
+    jaasApplyToken(tok);
+    jaasOpen(tok, jaas.name);
   }
 
   function initVoiceRoom() {
