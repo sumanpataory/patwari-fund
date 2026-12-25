@@ -4091,13 +4091,20 @@
       <div class="jaas-topbar">
         <span class="jaas-title">🎙️ পাটওয়ারী সংসদ <span id="jaas-live-dot" class="jaas-live-dot">LIVE</span></span>
         <span class="jaas-actions">
+          <button id="jaas-min-btn" type="button" class="jaas-min-btn" title="ছোট করুন">⤡ ছোট</button>
           <button id="jaas-host-btn" type="button" class="jaas-host-btn">👑 হোস্ট হন</button>
           <button id="jaas-leave-btn" type="button" class="jaas-leave-btn">✕ বের হন</button>
         </span>
       </div>
-      <div id="jaas-frame" class="jaas-frame"><div class="jaas-loading">মিটিং খুলছে...</div></div>`;
+      <div id="jaas-frame" class="jaas-frame"><div class="jaas-loading">মিটিং খুলছে...</div></div>
+      <div id="jaas-mini-cover" class="jaas-mini-cover"><span>🎙️ মিটিং চলছে<br>বড় করতে চাপুন</span></div>`;
     document.body.appendChild(stage);
+    jaas.mini = false;
     document.body.classList.add('jaas-open');
+    const mb = document.getElementById('jaas-min-btn');
+    if (mb) mb.addEventListener('click', () => jaasMinimize(true));
+    jaasBindMiniCover(document.getElementById('jaas-mini-cover'));
+    jaasPushHistory();
     const hb = document.getElementById('jaas-host-btn');
     if (hb) hb.addEventListener('click', jaasClaimHost);
     jaasRenderHostBtn();
@@ -4140,12 +4147,73 @@
     const stage = document.getElementById('jaas-stage');
     if (stage) stage.remove();
     document.body.classList.remove('jaas-open');
+    jaas.mini = false;
+    if (jaas.histPushed) { jaas.histPushed = false; jaas.ignorePop = true; try { history.back(); } catch (_) { jaas.ignorePop = false; } }
     voiceSetLobbyBusy(false);
     voiceSetStatus('অডিও ভয়েস রুম');
     voiceSetRoomLive(false);
     setTimeout(jaasCheckStatus, 2500);
     if (wasIn && !silent) showToast('আপনি মিটিং থেকে বের হয়েছেন');
   }
+
+  // ---------- মিটিং ছোট করা (মেসেঞ্জার/ইমুর মতো ভাসমান ছোট স্ক্রিন) ----------
+  function jaasPushHistory() {
+    if (jaas.histPushed) return;
+    try { history.pushState({ jaasMeet: true }, ''); jaas.histPushed = true; } catch (_) {}
+  }
+
+  function jaasMinimize(fromButton) {
+    const stage = document.getElementById('jaas-stage');
+    if (!stage || jaas.mini) return;
+    jaas.mini = true;
+    stage.classList.add('mini');
+    document.body.classList.remove('jaas-open');
+    if (fromButton && jaas.histPushed) { jaas.histPushed = false; jaas.ignorePop = true; try { history.back(); } catch (_) { jaas.ignorePop = false; } }
+  }
+
+  function jaasExpand() {
+    const stage = document.getElementById('jaas-stage');
+    if (!stage || !jaas.mini) return;
+    jaas.mini = false;
+    stage.classList.remove('mini');
+    stage.style.left = ''; stage.style.top = ''; stage.style.right = ''; stage.style.bottom = '';
+    document.body.classList.add('jaas-open');
+    jaasPushHistory();
+  }
+
+  function jaasBindMiniCover(cover) {
+    if (!cover) return;
+    let sx = 0, sy = 0, ox = 0, oy = 0, moved = false, down = false;
+    const stage = () => document.getElementById('jaas-stage');
+    cover.addEventListener('pointerdown', (e) => {
+      const st = stage(); if (!st || !jaas.mini) return;
+      down = true; moved = false; sx = e.clientX; sy = e.clientY;
+      const r = st.getBoundingClientRect(); ox = r.left; oy = r.top;
+      try { cover.setPointerCapture(e.pointerId); } catch (_) {}
+    });
+    cover.addEventListener('pointermove', (e) => {
+      if (!down) return;
+      const dx = e.clientX - sx, dy = e.clientY - sy;
+      if (!moved && Math.abs(dx) + Math.abs(dy) < 8) return;
+      moved = true;
+      const st = stage(); if (!st) return;
+      const w = st.offsetWidth, h = st.offsetHeight;
+      const x = Math.max(4, Math.min(window.innerWidth - w - 4, ox + dx));
+      const y = Math.max(4, Math.min(window.innerHeight - h - 4, oy + dy));
+      st.style.left = x + 'px'; st.style.top = y + 'px'; st.style.right = 'auto'; st.style.bottom = 'auto';
+    });
+    const up = () => { if (!down) return; down = false; if (!moved) jaasExpand(); };
+    cover.addEventListener('pointerup', up);
+    cover.addEventListener('pointercancel', () => { down = false; });
+  }
+
+  // মোবাইলের ব্যাক বাটন: মিটিং থেকে বের না হয়ে ছোট হয়ে যাবে
+  window.addEventListener('popstate', () => {
+    if (jaas.ignorePop) { jaas.ignorePop = false; return; }
+    if (!document.getElementById('jaas-stage')) { jaas.histPushed = false; return; }
+    jaas.histPushed = false;
+    if (!jaas.mini) jaasMinimize(false);
+  });
 
   // অ্যাপ বন্ধ/রিফ্রেশ/ব্যাকগ্রাউন্ড থেকে মুছে দিলে মিটিং থেকে ঠিকভাবে বের হবে — ডুপ্লিকেট নাম থাকবে না
   function jaasHangupNow() {
