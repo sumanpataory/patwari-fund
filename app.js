@@ -4288,9 +4288,6 @@
     if (jaas.isHost) {
       b.textContent = '👑 আপনি হোস্ট';
       b.classList.add('is-host');
-    } else if (jaas.hostName) {
-      b.textContent = '👑 হোস্ট: ' + jaas.hostName;
-      b.classList.remove('is-host');
     } else {
       b.textContent = '👑 হোস্ট হন';
       b.classList.remove('is-host');
