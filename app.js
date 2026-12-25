@@ -4091,18 +4091,15 @@
       <div class="jaas-topbar">
         <span class="jaas-title">🎙️ পাটওয়ারী সংসদ <span id="jaas-live-dot" class="jaas-live-dot">LIVE</span></span>
         <span class="jaas-actions">
-          <button id="jaas-min-btn" type="button" class="jaas-min-btn" title="ছোট করুন">⤡ ছোট</button>
           <button id="jaas-host-btn" type="button" class="jaas-host-btn">👑 হোস্ট হন</button>
           <button id="jaas-leave-btn" type="button" class="jaas-leave-btn">✕ বের হন</button>
         </span>
       </div>
       <div id="jaas-frame" class="jaas-frame"><div class="jaas-loading">মিটিং খুলছে...</div></div>
-      <div id="jaas-mini-cover" class="jaas-mini-cover"><span>🎙️ মিটিং চলছে<br>বড় করতে চাপুন</span></div>`;
+      <div id="jaas-mini-cover" class="jaas-mini-cover"><span>🎙️ মিটিং চলছে</span></div>`;
     document.body.appendChild(stage);
     jaas.mini = false;
     document.body.classList.add('jaas-open');
-    const mb = document.getElementById('jaas-min-btn');
-    if (mb) mb.addEventListener('click', () => jaasMinimize(true));
     jaasBindMiniCover(document.getElementById('jaas-mini-cover'));
     jaasPushHistory();
     const hb = document.getElementById('jaas-host-btn');
@@ -4168,6 +4165,14 @@
     jaas.mini = true;
     stage.classList.add('mini');
     document.body.classList.remove('jaas-open');
+    // ছোট স্ক্রিনে শুধু নিজের ছবি/ভিডিও
+    try {
+      if (jaas.api) {
+        jaas.prevTile = !!jaas.tileOn;
+        if (jaas.tileOn) jaas.api.executeCommand('setTileView', false);
+        if (jaas.myId) { jaas.api.executeCommand('pinParticipant', jaas.myId); jaas.api.executeCommand('setLargeVideoParticipant', jaas.myId); }
+      }
+    } catch (_) {}
     if (fromButton && jaas.histPushed) { jaas.histPushed = false; jaas.ignorePop = true; try { history.back(); } catch (_) { jaas.ignorePop = false; } }
   }
 
@@ -4176,6 +4181,13 @@
     if (!stage || !jaas.mini) return;
     jaas.mini = false;
     stage.classList.remove('mini');
+    // বড় স্ক্রিনে আবার সবার
+    try {
+      if (jaas.api) {
+        jaas.api.executeCommand('pinParticipant', null);
+        if (jaas.prevTile) jaas.api.executeCommand('setTileView', true);
+      }
+    } catch (_) {}
     stage.style.left = ''; stage.style.top = ''; stage.style.right = ''; stage.style.bottom = '';
     document.body.classList.add('jaas-open');
     jaasPushHistory();
@@ -4325,7 +4337,9 @@
         }
       });
       jaas.api = api;
-      api.addListener('videoConferenceJoined', () => {
+      api.addListener('tileViewChanged', (e) => { if (!jaas.mini) jaas.tileOn = !!(e && e.enabled); });
+      api.addListener('videoConferenceJoined', (e) => {
+        jaas.myId = (e && e.id) || null;
         jaas.switching = false;
         jaas.joined = true;
         jaasRenderHostBtn();

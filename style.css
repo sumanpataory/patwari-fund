@@ -2237,10 +2237,6 @@ body.jaas-open { overflow: hidden; }
 .jaas-host-btn.is-host { background: #ffd54f; color: #3a2a00; border-color: #ffd54f; }
 
 /* ===== মিটিং ছোট স্ক্রিন (ভাসমান) ===== */
-.jaas-min-btn {
-  border: 1px solid rgba(255,255,255,0.25); border-radius: 18px; padding: 6px 10px;
-  font-size: 12px; font-weight: 700; background: rgba(255,255,255,0.08); color: #fff; cursor: pointer;
-}
 .jaas-mini-cover { display: none; }
 .jaas-stage.mini {
   inset: auto; right: 12px; bottom: 90px; width: 130px; height: 190px;
@@ -2251,8 +2247,8 @@ body.jaas-open { overflow: hidden; }
 .jaas-stage.mini .jaas-frame iframe { pointer-events: none; }
 .jaas-stage.mini .jaas-mini-cover {
   display: flex; position: absolute; inset: 0; z-index: 2; align-items: flex-end; justify-content: center;
-  padding-bottom: 8px; cursor: pointer; touch-action: none;
-  background: linear-gradient(to bottom, rgba(0,0,0,0) 55%, rgba(0,0,0,0.7));
+  padding-bottom: 6px; cursor: pointer; touch-action: none;
+  background: linear-gradient(to bottom, rgba(0,0,0,0) 75%, rgba(0,0,0,0.6));
 }
 .jaas-stage.mini .jaas-mini-cover span {
   color: #fff; font-size: 11px; font-weight: 700; text-align: center; line-height: 1.3;
