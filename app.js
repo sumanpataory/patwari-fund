@@ -4360,7 +4360,7 @@
       sc.src = `https://8x8.vc/${appId}/external_api.js`;
       sc.async = true;
       sc.onload = () => resolve();
-      sc.onerror = () => reject(new Error('script'));
+      sc.onerror = () => { try { sc.remove(); } catch (_) {} reject(new Error('script')); };
       document.head.appendChild(sc);
       setTimeout(() => reject(new Error('timeout')), 20000);
     });
@@ -4582,7 +4582,10 @@
     } catch (_) {
       voiceSetLobbyBusy(false);
       voiceSetStatus('অডিও ভয়েস রুম');
-      voiceLobbyError('মিটিং সার্ভিস লোড হয়নি। ইন্টারনেট চেক করে আবার চেষ্টা করুন।');
+      // 8x8 (JaaS) সার্ভিস বন্ধ/লোড হচ্ছে না — বিকল্প রুমে যুক্ত করা হচ্ছে
+      try { navigator.sendBeacon && navigator.sendBeacon(API_URL, new Blob([JSON.stringify({ action: 'meetLeave', clientId: jaasClientId() })], { type: 'text/plain;charset=utf-8' })); } catch (_) {}
+      showToast('মূল ভিডিও মিটিং সার্ভিস এখন বন্ধ আছে। বিকল্প মিটিং রুমে যুক্ত করা হচ্ছে...');
+      voiceStart(false);
       return;
     }
 
