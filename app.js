@@ -1080,14 +1080,21 @@
       const tot = a + b;
       const aPct = tot > 0 ? Math.round((a / tot) * 100) : 0;
       const bPct = tot > 0 ? 100 - aPct : 0;
+      const fromMember = state.members.find((m) => m.memberId === r.memberId);
+      const fromName = (fromMember && fromMember.name) || r.memberName || '';
       return `
         <div class="card poll-card rec-card">
+          ${fromName ? `
+            <div class="rec-from">
+              <span class="rec-from-avatar">${fromMember ? memberAvatarHtml(fromMember, '👤') : '👤'}</span>
+              <span>সুপারিশ এসেছে: <b>${escapeHtml(fromName)}</b>-এর প্রোফাইল থেকে</span>
+            </div>
+          ` : ''}
           <div class="poll-header">
             <div style="min-width:0;">
               <span class="poll-badge">${ended ? 'ভোট শেষ' : 'অনুদানের সুপারিশ'}</span>
               <h3 class="poll-title">${escapeHtml(r.recommenderName || 'সুপারিশ')}</h3>
               ${r.fatherName ? `<div class="rec-sub">পিতা/স্বামী: ${escapeHtml(r.fatherName)}</div>` : ''}
-              ${r.memberName ? `<div class="rec-sub">প্রোফাইল: ${escapeHtml(r.memberName)}</div>` : ''}
             </div>
             ${isAdmin() ? `
               <div class="admin-mini-actions">
