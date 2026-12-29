@@ -74,6 +74,7 @@
     donations: [],
     expenses: [],
     polls: [],
+    recs: [],
     votedPolls: loadJsonStorage(STORAGE.VOTED_POLLS, {}),
     pollTimerId: null,
     audioCtx: null,
@@ -452,8 +453,10 @@
       const yesVotes = findNumber(obj, ['YesVotes', 'yesVotes', 'yes', 'Yes', 'yesCount', 'YesCount']);
       const noVotes = findNumber(obj, ['NoVotes', 'noVotes', 'no', 'No', 'noCount', 'NoCount']);
       const date = findString(obj, ['Date', 'date', 'CreatedAt', 'createdAt', 'Timestamp', 'timestamp']);
+      const endAt = findString(obj, ['EndAt', 'endAt']);
       if (title || id) {
         polls.push({
+          endAt,
           pollId: id || `POLL-${i + 1}`,
           title: title || 'মতামত জরিপ',
           description,
@@ -462,6 +465,27 @@
           date
         });
       }
+    });
+
+    // অনুদানের সুপারিশ
+    const rawRecs = Array.isArray(json.recommendations) ? json.recommendations : [];
+    const recs = [];
+    rawRecs.forEach((obj) => {
+      const recId = findString(obj, ['RecID', 'recId']);
+      if (!recId) return;
+      recs.push({
+        recId,
+        memberId: findString(obj, ['MemberID', 'memberId']),
+        memberName: findString(obj, ['MemberName', 'memberName']),
+        recommenderName: findString(obj, ['RecommenderName', 'recommenderName']),
+        fatherName: findString(obj, ['FatherName', 'fatherName']),
+        reason: findString(obj, ['Reason', 'reason']),
+        benefit: findString(obj, ['Benefit', 'benefit']),
+        agree: findNumber(obj, ['AgreeCount', 'agree']),
+        discuss: findNumber(obj, ['DiscussCount', 'discuss']),
+        createdAt: findString(obj, ['CreatedAt', 'createdAt']),
+        endAt: findString(obj, ['EndAt', 'endAt'])
+      });
     });
 
     // Reconcile member totals from own + outsource donations
@@ -491,7 +515,7 @@
       }
     }
 
-    return { members: reconciledMembers, donations, expenses, polls, notification };
+    return { members: reconciledMembers, donations, expenses, polls, recs, notification };
   }
 
   // ==================== AUDIO TONE & NOTIFICATION ====================
@@ -629,12 +653,14 @@
       state.donations = parsed.donations;
       state.expenses = parsed.expenses;
       state.polls = parsed.polls;
+      state.recs = parsed.recs;
 
       saveJsonStorage(STORAGE.CACHE_DATA, {
         members: state.members,
         donations: state.donations,
         expenses: state.expenses,
-        polls: state.polls
+        polls: state.polls,
+        recs: state.recs
       });
 
       renderDashboard();
@@ -796,7 +822,9 @@
     renderMembersList();
 
     // 4. Polls Section ("মতামত দিন")
+    renderRecSection();
     renderPollSection();
+    startVoteCountdown();
 
     // 5. Expenses Feed ("অনুদান ও ইভেন্টসমূহ")
     renderExpensesFeed();
@@ -890,12 +918,14 @@
     const totalVotes = yesCount + noCount;
     const yesPct = totalVotes > 0 ? Math.round((yesCount / totalVotes) * 100) : 0;
     const noPct = totalVotes > 0 ? 100 - yesPct : 0;
+    const pollEnded = voteIsEnded(latestPoll.endAt);
+    const pollLocked = hasVoted || pollEnded;
 
     container.innerHTML = `
       <div class="card poll-card">
         <div class="poll-header">
           <div>
-            <span class="poll-badge">চলমান ভোট</span>
+            <span class="poll-badge">${pollEnded ? 'ভোট শেষ' : 'চলমান ভোট'}</span>
             <h3 class="poll-title">${escapeHtml(latestPoll.title)}</h3>
           </div>
           ${isAdmin() ? `
@@ -907,13 +937,14 @@
         </div>
 
         ${latestPoll.description ? `<p class="poll-desc">${escapeHtml(latestPoll.description)}</p>` : '<div style="height:10px"></div>'}
+        ${voteTimerHtml(latestPoll.endAt, yesCount, noCount, 'হ্যাঁ', 'না')}
 
         <div class="poll-vote-buttons">
           <button
             type="button"
             id="vote-yes-btn"
             class="vote-btn vote-btn-yes ${userChoice === 'yes' ? 'selected' : ''}"
-            ${hasVoted ? 'disabled' : ''}
+            ${pollLocked ? 'disabled' : ''}
           >
             👍 হ্যাঁ
           </button>
@@ -921,13 +952,13 @@
             type="button"
             id="vote-no-btn"
             class="vote-btn vote-btn-no ${userChoice === 'no' ? 'selected' : ''}"
-            ${hasVoted ? 'disabled' : ''}
+            ${pollLocked ? 'disabled' : ''}
           >
             👎 না
           </button>
         </div>
 
-        ${(hasVoted || isAdmin()) ? `
+        ${(hasVoted || isAdmin() || pollEnded) ? `
           <div class="poll-results">
             ${hasVoted ? `<div class="poll-voted-note">✓ আপনার ভোট সংরক্ষিত হয়েছে (${userChoice === 'yes' ? 'হ্যাঁ' : 'না'})</div>` : ''}
             <div class="progress-row">
@@ -956,8 +987,8 @@
 
     const yesBtn = document.getElementById('vote-yes-btn');
     const noBtn = document.getElementById('vote-no-btn');
-    if (yesBtn && !hasVoted) yesBtn.addEventListener('click', () => castPollVote(latestPoll, 'yes'));
-    if (noBtn && !hasVoted) noBtn.addEventListener('click', () => castPollVote(latestPoll, 'no'));
+    if (yesBtn && !pollLocked) yesBtn.addEventListener('click', () => castPollVote(latestPoll, 'yes'));
+    if (noBtn && !pollLocked) noBtn.addEventListener('click', () => castPollVote(latestPoll, 'no'));
 
     if (isAdmin()) {
       document.getElementById('edit-latest-poll-btn')?.addEventListener('click', () => openPollModal(latestPoll));
@@ -969,6 +1000,243 @@
         );
       });
     }
+  }
+
+  // ==================== ৭ দিনের ভোট টাইমার ====================
+  const VOTE_DURATION_MS = 7 * 24 * 60 * 60 * 1000;
+  let voteCountdownTimer = null;
+
+  function voteEndMs(endAt) {
+    if (!endAt) return NaN;
+    return new Date(endAt).getTime();
+  }
+
+  function voteIsEnded(endAt) {
+    const t = voteEndMs(endAt);
+    return !isNaN(t) && Date.now() >= t;
+  }
+
+  function formatCountdown(ms) {
+    const total = Math.max(0, Math.floor(ms / 1000));
+    const d = Math.floor(total / 86400);
+    const h = Math.floor((total % 86400) / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const sec = total % 60;
+    const pad = (n) => String(n).padStart(2, '0');
+    return toBengaliNumber(`${d} দিন ${pad(h)}:${pad(m)}:${pad(sec)}`);
+  }
+
+  function voteWinnerText(a, b, labelA, labelB) {
+    if (a === 0 && b === 0) return 'কোনো ভোট পড়েনি';
+    if (a > b) return `🏆 ${labelA} বিজয়ী`;
+    if (b > a) return `🏆 ${labelB} বিজয়ী`;
+    return '⚖️ সমান সমান ভোট';
+  }
+
+  function voteTimerHtml(endAt, a, b, labelA, labelB) {
+    const t = voteEndMs(endAt);
+    if (isNaN(t)) return '';
+    if (Date.now() >= t) {
+      return `<div class="vote-timer vote-ended">⏰ ভোট শেষ — ${voteWinnerText(a, b, labelA, labelB)}</div>`;
+    }
+    return `<div class="vote-timer">⏳ বাকি সময়: <span data-vote-end="${t}">${formatCountdown(t - Date.now())}</span></div>`;
+  }
+
+  function startVoteCountdown() {
+    if (voteCountdownTimer) return;
+    voteCountdownTimer = setInterval(() => {
+      const els = document.querySelectorAll('[data-vote-end]');
+      if (!els.length) return;
+      let expired = false;
+      els.forEach((el) => {
+        const left = Number(el.getAttribute('data-vote-end')) - Date.now();
+        if (left <= 0) expired = true;
+        else el.textContent = formatCountdown(left);
+      });
+      if (expired) { renderRecSection(); renderPollSection(); }
+    }, 1000);
+  }
+
+  // ==================== অনুদানের জন্য সুপারিশ ====================
+  function renderRecSection() {
+    const section = document.getElementById('rec-section');
+    const container = document.getElementById('rec-section-container');
+    if (!section || !container) return;
+    const recs = (state.recs || []).slice().reverse();
+    if (recs.length === 0) {
+      section.classList.add('hidden');
+      container.innerHTML = '';
+      return;
+    }
+    section.classList.remove('hidden');
+    container.innerHTML = recs.map((r) => {
+      const key = `rec:${r.recId}`;
+      const choice = state.votedPolls[key] || null;
+      const voted = choice === 'agree' || choice === 'discuss';
+      const ended = voteIsEnded(r.endAt);
+      const locked = voted || ended;
+      const a = Number(r.agree) || 0;
+      const b = Number(r.discuss) || 0;
+      const tot = a + b;
+      const aPct = tot > 0 ? Math.round((a / tot) * 100) : 0;
+      const bPct = tot > 0 ? 100 - aPct : 0;
+      return `
+        <div class="card poll-card rec-card">
+          <div class="poll-header">
+            <div style="min-width:0;">
+              <span class="poll-badge">${ended ? 'ভোট শেষ' : 'অনুদানের সুপারিশ'}</span>
+              <h3 class="poll-title">${escapeHtml(r.recommenderName || 'সুপারিশ')}</h3>
+              ${r.fatherName ? `<div class="rec-sub">পিতা/স্বামী: ${escapeHtml(r.fatherName)}</div>` : ''}
+              ${r.memberName ? `<div class="rec-sub">প্রোফাইল: ${escapeHtml(r.memberName)}</div>` : ''}
+            </div>
+            ${isAdmin() ? `
+              <div class="admin-mini-actions">
+                <button type="button" class="icon-btn-sm" data-rec-del="${escapeHtml(r.recId)}" title="ডিলিট">🗑️</button>
+              </div>
+            ` : ''}
+          </div>
+          ${r.reason ? `<div class="rec-field"><b>কেন অনুদান প্রয়োজন:</b> ${escapeHtml(r.reason)}</div>` : ''}
+          ${r.benefit ? `<div class="rec-field"><b>কি পেলে সুবিধা হয়:</b> ${escapeHtml(r.benefit)}</div>` : ''}
+          ${voteTimerHtml(r.endAt, a, b, 'সহমত', 'আলোচনায়')}
+          <div class="poll-vote-buttons">
+            <button type="button" class="vote-btn vote-btn-yes ${choice === 'agree' ? 'selected' : ''}" data-rec-vote="agree" data-rec-id="${escapeHtml(r.recId)}" ${locked ? 'disabled' : ''}>🤝 সহমত</button>
+            <button type="button" class="vote-btn vote-btn-no ${choice === 'discuss' ? 'selected' : ''}" data-rec-vote="discuss" data-rec-id="${escapeHtml(r.recId)}" ${locked ? 'disabled' : ''}>💬 আলোচনায়</button>
+          </div>
+          ${(voted || isAdmin() || ended) ? `
+            <div class="poll-results">
+              ${voted ? `<div class="poll-voted-note">✓ আপনার ভোট সংরক্ষিত হয়েছে (${choice === 'agree' ? 'সহমত' : 'আলোচনায়'})</div>` : ''}
+              <div class="progress-row">
+                <div class="progress-label-row">
+                  <span class="green-text">সহমত (${toBengaliNumber(a)} জন)</span>
+                  <span class="green-text">${toBengaliNumber(aPct)}%</span>
+                </div>
+                <div class="progress-track"><div class="progress-fill-yes" style="width: ${aPct}%;"></div></div>
+              </div>
+              <div class="progress-row">
+                <div class="progress-label-row">
+                  <span class="red-text">আলোচনায় (${toBengaliNumber(b)} জন)</span>
+                  <span class="red-text">${toBengaliNumber(bPct)}%</span>
+                </div>
+                <div class="progress-track"><div class="progress-fill-no" style="width: ${bPct}%;"></div></div>
+              </div>
+              <div class="poll-total-votes">মোট ভোট: ${toBengaliNumber(tot)} টি</div>
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }).join('');
+
+    container.querySelectorAll('[data-rec-vote]').forEach((btn) => {
+      if (btn.disabled) return;
+      btn.addEventListener('click', () => castRecVote(btn.getAttribute('data-rec-id'), btn.getAttribute('data-rec-vote')));
+    });
+    if (isAdmin()) {
+      container.querySelectorAll('[data-rec-del]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const r = state.recs.find((x) => x.recId === btn.getAttribute('data-rec-del'));
+          if (!r) return;
+          openConfirmDeleteModal('সুপারিশ মুছবেন?', `আপনি কি "${r.recommenderName}" এর সুপারিশটি মুছে ফেলতে চান?`, () => deleteRec(r.recId));
+        });
+      });
+    }
+  }
+
+  function openRecModal(member) {
+    openModal(`
+      <div class="modal-header">
+        <span class="modal-title">অনুদানের জন্য সুপারিশ করুন</span>
+        <button type="button" class="modal-close-btn" id="modal-close-x">✕</button>
+      </div>
+      <form id="rec-form">
+        <div class="modal-body">
+          <div class="input-group">
+            <label class="input-label">সুপারিশকারীর নাম *</label>
+            <input type="text" id="rec-name-input" class="text-input" required maxlength="200" />
+          </div>
+          <div class="input-group">
+            <label class="input-label">পিতা/স্বামীর নাম</label>
+            <input type="text" id="rec-father-input" class="text-input" maxlength="200" />
+          </div>
+          <div class="input-group">
+            <label class="input-label">কেন অনুদান প্রয়োজন *</label>
+            <textarea id="rec-reason-input" rows="3" class="textarea-input" required maxlength="2000"></textarea>
+          </div>
+          <div class="input-group">
+            <label class="input-label">কি পেলে সুবিধা হয়</label>
+            <textarea id="rec-benefit-input" rows="2" class="textarea-input" maxlength="2000"></textarea>
+          </div>
+          <div style="font-size:12px;color:var(--text-secondary);">সাবমিট করলে "মতামত দিন"-এর উপরে দেখাবে, সবাই ৭ দিন ভোট দিতে পারবেন।</div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="modal-cancel" class="btn btn-text">বাতিল</button>
+          <button type="submit" class="btn btn-primary">সাবমিট করুন</button>
+        </div>
+      </form>
+    `);
+    document.getElementById('modal-close-x').addEventListener('click', closeModal);
+    document.getElementById('modal-cancel').addEventListener('click', closeModal);
+    document.getElementById('rec-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const recommenderName = document.getElementById('rec-name-input').value.trim();
+      const fatherName = document.getElementById('rec-father-input').value.trim();
+      const reason = document.getElementById('rec-reason-input').value.trim();
+      const benefit = document.getElementById('rec-benefit-input').value.trim();
+      if (!recommenderName || !reason) return;
+      closeModal();
+      addRec(member, recommenderName, fatherName, reason, benefit);
+    });
+  }
+
+  function addRec(member, recommenderName, fatherName, reason, benefit) {
+    const recId = `REC-${Date.now()}`;
+    const now = Date.now();
+    state.recs = [...(state.recs || []), {
+      recId,
+      memberId: member ? member.memberId : '',
+      memberName: member ? member.name : '',
+      recommenderName,
+      fatherName,
+      reason,
+      benefit,
+      agree: 0,
+      discuss: 0,
+      createdAt: new Date(now).toISOString(),
+      endAt: new Date(now + VOTE_DURATION_MS).toISOString()
+    }];
+    persistLocalCache();
+    postAction({
+      action: 'addRecommendation',
+      recId,
+      memberId: member ? member.memberId : '',
+      memberName: member ? member.name : '',
+      recommenderName,
+      fatherName,
+      reason,
+      benefit
+    }, 'সুপারিশ জমা হচ্ছে...').catch(() => {});
+  }
+
+  function castRecVote(recId, choice) {
+    const key = `rec:${recId}`;
+    if (state.votedPolls[key]) { showToast('আপনি ইতিমধ্যেই ভোট দিয়েছেন'); return; }
+    const r = state.recs.find((x) => x.recId === recId);
+    if (!r) return;
+    if (voteIsEnded(r.endAt)) { showToast('ভোটের সময় শেষ হয়ে গেছে'); renderDashboard(); return; }
+    state.votedPolls[key] = choice;
+    saveJsonStorage(STORAGE.VOTED_POLLS, state.votedPolls);
+    state.recs = state.recs.map((x) => (x.recId === recId ? {
+      ...x,
+      agree: (Number(x.agree) || 0) + (choice === 'agree' ? 1 : 0),
+      discuss: (Number(x.discuss) || 0) + (choice === 'discuss' ? 1 : 0)
+    } : x));
+    persistLocalCache();
+    postAction({ action: 'voteRecommendation', recId, choice }, 'আপনার ভোট জমা হচ্ছে...').catch(() => {});
+  }
+
+  function deleteRec(recId) {
+    state.recs = state.recs.filter((x) => x.recId !== recId);
+    persistLocalCache();
+    postAction({ action: 'deleteRecommendation', recId }, 'সুপারিশ মুছে ফেলা হচ্ছে...').catch(() => {});
   }
 
   function renderExpensesFeed() {
@@ -1126,6 +1394,8 @@
 
         <hr style="border:none;border-top:1px solid var(--card-border);margin:14px 0;" />
 
+        <button type="button" id="prof-recommend-btn" class="btn btn-outline btn-full rec-open-btn">🤲 অনুদানের জন্য সুপারিশ করুন</button>
+
         <h4 style="font-size:14px;color:var(--village-green-dark);margin-bottom:8px;">
           মাসভিত্তিক জমার সিরিয়াল তালিকা (${toBengaliNumber(memberDonations.length)} টি জমা):
         </h4>
@@ -1187,6 +1457,7 @@
     }
     document.getElementById('modal-close-x').addEventListener('click', closeModal);
     document.getElementById('modal-bottom-close').addEventListener('click', closeModal);
+    document.getElementById('prof-recommend-btn')?.addEventListener('click', () => openRecModal(member));
 
     if (isAdmin()) {
       document.getElementById('prof-quick-deposit')?.addEventListener('click', () => openQuickDepositModal(member));
@@ -1768,7 +2039,8 @@
       members: state.members,
       donations: state.donations,
       expenses: state.expenses,
-      polls: state.polls
+      polls: state.polls,
+      recs: state.recs
     });
     renderDashboard();
   }
@@ -1972,7 +2244,8 @@
       description,
       yesVotes: 0,
       noVotes: 0,
-      date: def.date
+      date: def.date,
+      endAt: new Date(Date.now() + VOTE_DURATION_MS).toISOString()
     }];
     persistLocalCache();
     postAction({
@@ -2018,6 +2291,11 @@
   function castPollVote(poll, choice) {
     if (state.votedPolls[poll.pollId]) {
       showToast('আপনি ইতিমধ্যেই এই বিষয়ে ভোট দিয়েছেন');
+      return;
+    }
+    if (voteIsEnded(poll.endAt)) {
+      showToast('ভোটের সময় শেষ হয়ে গেছে');
+      renderDashboard();
       return;
     }
 
@@ -4674,6 +4952,7 @@
       state.donations = Array.isArray(cached.donations) ? cached.donations : [];
       state.expenses = Array.isArray(cached.expenses) ? cached.expenses : [];
       state.polls = Array.isArray(cached.polls) ? cached.polls : [];
+      state.recs = Array.isArray(cached.recs) ? cached.recs : [];
     }
 
     // Unlock audio on user gesture
